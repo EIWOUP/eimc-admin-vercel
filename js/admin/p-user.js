@@ -152,7 +152,7 @@ const PANES = {
     const sw = (name, label, sub, on) => html`<li><div><b>${label}</b><span>${sub}</span></div><label class="sw"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}><i></i></label></li>`;
     return html`<form class="card lit" id="f-user"><div class="card-h"><h2>Account</h2><small>what they sign in with</small></div>
       <div class="form-g">${f('first_name', 'First name', u.first_name)}${f('last_name', 'Last name', u.last_name)}${f('email', 'Email', u.email, 'type="email"')}${f('phone', 'Mobile', u.phone)}
-        ${f('client_id', 'Client ID', u.client_id, 'inputmode="numeric" pattern="\\d{5,12}" class="mono"')}${f('created_at', 'Member since', isoLocal(u.created_at), 'type="datetime-local"')}
+        ${f('client_id', 'Client ID', u.client_id, 'pattern="[Ee][Ii][Mm][Cc][1-9]\\d{7}" maxlength="12" title="EIMC and 8 digits, like EIMC27492718" class="mono"')}${f('created_at', 'Member since', isoLocal(u.created_at), 'type="datetime-local"')}
         ${sel('status', 'Account status', u.status, ['active', 'suspended', 'deleted'])}${sel('role', 'Role', u.role, ['customer', 'support', 'admin'])}${f('blocked_reason', 'Block reason', u.blocked_reason)}
         <div class="fld"><label>Verified</label><div style="display:flex;gap:18px;min-height:42px;align-items:center"><label class="chk"><input type="checkbox" name="email_verified" ${u.email_verified ? 'checked' : ''}><span></span>Email</label><label class="chk"><input type="checkbox" name="phone_verified" ${u.phone_verified ? 'checked' : ''}><span></span>Mobile</label></div></div>
       </div>

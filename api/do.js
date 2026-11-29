@@ -52,13 +52,13 @@ const actions = {
     if (phoneRaw && !/^\+?\d{10,15}$/.test(phoneRaw)) throw new UserError('Enter a valid mobile number.');
     const phone = phoneRaw ? (phoneRaw.startsWith('+') ? phoneRaw : `+91${phoneRaw.slice(-10)}`) : null;
     const status = pick(d.status, USER_STATUS, 'status'), role = pick(d.role, ROLES, 'role');
-    const clientId = d.client_id == null || d.client_id === '' ? null : String(d.client_id).trim();
-    if (clientId != null && !/^\d{5,12}$/.test(clientId)) throw new UserError('Client ID must be 5 to 12 digits.');
+    const clientId = d.client_id == null || d.client_id === '' ? null : String(d.client_id).replace(/\s/g, '').toUpperCase();
+    if (clientId != null && !/^EIMC[1-9]\d{7}$/.test(clientId)) throw new UserError('Client ID must be EIMC and 8 digits, like EIMC27492718.');
     const joined = d.created_at ? date(d.created_at, 'Joined date') : null;
     await tx(async c => {
       await c.query(`UPDATE users SET first_name = $2, last_name = $3, email = $4, phone = $5, status = $6, role = $7,
                        blocked_reason = $8, email_verified = $9, phone_verified = $10,
-                       client_id = coalesce($11::bigint, client_id), created_at = coalesce($12::timestamptz, created_at) WHERE id = $1`,
+                       client_id = coalesce($11::text, client_id), created_at = coalesce($12::timestamptz, created_at) WHERE id = $1`,
         [uid, first, last, email, phone, status, role, nul(d.blocked_reason, 300), bool(d.email_verified), bool(d.phone_verified), clientId, joined]);
       // a suspended or deleted account is signed out everywhere at once
       if (status !== 'active') await c.query(`UPDATE sessions SET revoked = true WHERE user_id = $1 AND NOT revoked`, [uid]);
@@ -122,7 +122,7 @@ const actions = {
     await q(`UPDATE user_security SET failed_login_count = 0, locked_until = NULL WHERE user_id = $1`, [uid]);
     // clear the live site's 15-minute login lock for this account's ids
     await q(`DELETE FROM login_history h USING users u WHERE u.id = $1 AND NOT h.success AND h.at > now() - interval '15 minutes'
-               AND (h.user_id = u.id OR lower(h.login_id) IN (lower(u.email), u.client_id::text))`, [uid]);
+               AND (h.user_id = u.id OR lower(h.login_id) IN (lower(u.email), lower(u.client_id)))`, [uid]);
     await audit(null, uid, 'admin.user.unlocked');
   },
 
@@ -773,7 +773,7 @@ const actions = {
 
   async previewEmail([m = {}, uid]) {
     const u = uid ? await audienceOf({ ids: [uid] }).then(r => r[0]) : null;
-    const sample = u || { full_name: 'Gaurav Ahir', first_name: 'Gaurav', last_name: 'Ahir', email: 'customer@example.com', client_id: 2222001, plan_name: 'Pro', sub_status: 'active', access_until: new Date(Date.now() + 20 * 864e5) };
+    const sample = u || { full_name: 'Gaurav Ahir', first_name: 'Gaurav', last_name: 'Ahir', email: 'customer@example.com', client_id: 'EIMC27492718', plan_name: 'Pro', sub_status: 'active', access_until: new Date(Date.now() + 20 * 864e5) };
     const subject = fill(str(m.title, 200) || 'Your subject', sample);
     const text = fill(str(m.body, 8000) || 'Your message', sample);
     return { subject, text, html: renderEmail({ subject, body: text, cta: m.cta, ctaUrl: m.ctaUrl }) };
@@ -840,10 +840,10 @@ async function audienceOf(target) {
   if (target && typeof target === 'object' && Array.isArray(target.ids)) {
     const ids = target.ids.map(String).filter(v => /^\d{1,18}$/.test(v)).slice(0, 5000);
     if (!ids.length) return [];
-    return many(`${base} WHERE u.id = ANY($1::bigint[]) AND u.status <> 'deleted' ORDER BY u.client_id`, [ids]);
+    return many(`${base} WHERE u.id = ANY($1::bigint[]) AND u.status <> 'deleted' ORDER BY u.id`, [ids]);
   }
   if (typeof target !== 'string' || !Object.hasOwn(SEGMENTS, target)) throw new UserError('Choose who to send to.');
-  return many(`${base} WHERE u.role = 'customer' AND u.status = 'active' AND (${SEGMENTS[target]}) ORDER BY u.client_id`);
+  return many(`${base} WHERE u.role = 'customer' AND u.status = 'active' AND (${SEGMENTS[target]}) ORDER BY u.id`);
 }
 
 export default guarded(async (req, res) => {

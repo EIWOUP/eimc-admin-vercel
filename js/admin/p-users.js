@@ -45,7 +45,7 @@ export function mounted(view, ctx) {
     ],
     sort: { col: 0, dir: 'desc' },
     columns: [
-      { label: 'Customer', sort: u => u.client_id, render: u => html`<div class="who">${avatar(u.full_name)}<div><b>${u.full_name}${u.signup_source === 'website' ? html` <span class="st-pill info" title="Created their own account on eimc.vercel.app">Website</span>` : ''}</b><small>${u.client_id} · ${u.email}</small></div></div>` },
+      { label: 'Customer', sort: u => +u.id, render: u => html`<div class="who">${avatar(u.full_name)}<div><b>${u.full_name}${u.signup_source === 'website' ? html` <span class="st-pill info" title="Created their own account on eimc.vercel.app">Website</span>` : ''}</b><small>${u.client_id} · ${u.email}</small></div></div>` },
       { label: 'Plan', sort: u => u.plan_code || '', render: u => html`${planPill(u.plan_code)} <span class="mini">${u.billing_cycle || ''}</span>` },
       { label: 'Status', sort: u => u.sub_status || '', render: u => html`${subPill(u.sub_status)}${u.status !== 'active' ? html` ${userPill(u.status)}` : ''}${u.cancel_at_period_end ? html` <span class="st-pill warn">Ends</span>` : ''}` },
       { label: 'Access until', sort: u => (u.access_until ? +new Date(u.access_until) : 0), cls: 'nw', render: u => u.access_until ? html`${date(u.access_until)}<small>${daysLeft(u.access_until)} days left</small>` : html`<span class="muted">No access</span>` },

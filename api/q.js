@@ -158,7 +158,7 @@ async function users() {
       LEFT JOIN subscriptions s ON s.user_id = u.id AND s.is_current
       LEFT JOIN licences l ON l.user_id = u.id
       LEFT JOIN notification_preferences np ON np.user_id = u.id
-     ORDER BY u.client_id DESC LIMIT 5000`);
+     ORDER BY u.id DESC LIMIT 5000`);
 }
 
 async function user(uid) {
@@ -338,8 +338,8 @@ async function search(term) {
   const [users, ords, tks] = await Promise.all([
     many(`SELECT u.id, u.client_id, u.full_name, u.email, u.phone, u.status, s.plan_code, s.status AS sub_status
             FROM users u LEFT JOIN subscriptions s ON s.user_id = u.id AND s.is_current
-           WHERE u.full_name ILIKE $1 OR u.email ILIKE $1 OR u.phone ILIKE $1 OR u.client_id::text LIKE $1
-           ORDER BY u.client_id LIMIT 8`, [like]),
+           WHERE u.full_name ILIKE $1 OR u.email ILIKE $1 OR u.phone ILIKE $1 OR u.client_id ILIKE $1 OR u.id IN (SELECT user_id FROM client_id_history WHERE old_client_id LIKE $1)
+           ORDER BY u.id LIMIT 8`, [like]),
     many(`SELECT o.id, o.order_no, o.user_id, o.total, o.status, u.full_name FROM orders o JOIN users u ON u.id = o.user_id
            WHERE o.order_no ILIKE $1 OR o.provider_order_id ILIKE $1 ORDER BY o.created_at DESC LIMIT 5`, [like]),
     many(`SELECT t.id, t.ticket_no, t.subject, t.status, t.user_id FROM support_tickets t
