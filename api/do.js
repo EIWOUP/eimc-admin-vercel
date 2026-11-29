@@ -4,6 +4,8 @@
    leaves a line in audit_log with actor 'admin'. */
 import crypto from 'node:crypto';
 import { audit, many, one, q, tx } from './_db.js';
+import { current } from './_ctx.js';
+import { diff, logActivity, redact } from './_activity.js';
 import { UserError, body, guarded, send } from './_auth.js';
 import { fill, renderEmail, sendMail } from './_mail.js';
 import { qi, relayCall, tableMeta } from './q.js';
@@ -846,11 +848,165 @@ async function audienceOf(target) {
   return many(`${base} WHERE u.role = 'customer' AND u.status = 'active' AND (${SEGMENTS[target]}) ORDER BY u.id`);
 }
 
+/* ═══════════════════════════════════════════════ admin accounts (EIMC-Admin operators) */
+async function adminTarget(aid) {
+  const a = await one(`SELECT id, admin_id, full_name, status FROM admin_accounts WHERE id = $1`, [id(aid)]);
+  if (!a) throw new UserError('No such admin account.');
+  return a;
+}
+Object.assign(actions, {
+  /* end one admin sign-in (any operator's) */
+  async adminSessionEnd([sid]) {
+    const r = await one(`UPDATE admin_sessions SET ended_at = now(), end_reason = 'revoked' WHERE id = $1 AND ended_at IS NULL
+                         RETURNING id, admin_account_id`, [id(sid)]);
+    if (!r) throw new UserError('That session has already ended.');
+    return { ended: 1, self: String(r.id) === String(current()?.admin?.sessionId) };
+  },
+  /* end every open sign-in of one operator (yourself included, if you choose) */
+  async adminSignOutAll([aid]) {
+    const a = await adminTarget(aid);
+    const r = await q(`UPDATE admin_sessions SET ended_at = now(), end_reason = 'revoked' WHERE admin_account_id = $1 AND ended_at IS NULL`, [a.id]);
+    return { ended: r.rowCount, self: String(a.id) === String(current()?.admin?.accountId) };
+  },
+  /* disable or enable an operator; disabling ends their sessions. You cannot disable yourself. */
+  async adminStatus([aid, status]) {
+    const a = await adminTarget(aid);
+    status = pick(status, ['active', 'disabled'], 'status');
+    if (status === 'disabled' && String(a.id) === String(current()?.admin?.accountId)) throw new UserError('You cannot disable your own account.');
+    if (status === 'disabled') {
+      const left = await one(`SELECT count(*)::int AS n FROM admin_accounts WHERE status = 'active' AND id <> $1`, [a.id]);
+      if (!left.n) throw new UserError('At least one admin account must stay active.');
+    }
+    await q(`UPDATE admin_accounts SET status = $2 WHERE id = $1`, [a.id, status]);
+    if (status === 'disabled') await q(`UPDATE admin_sessions SET ended_at = now(), end_reason = 'disabled' WHERE admin_account_id = $1 AND ended_at IS NULL`, [a.id]);
+    return { ok: true };
+  },
+  /* change your own password (the current one is required); your other sign-ins end */
+  async adminPassword([currentPw, nextPw]) {
+    const me = current()?.admin;
+    const a = await one(`SELECT password_hash = crypt($2, password_hash) AS ok FROM admin_accounts WHERE id = $1`, [me.accountId, String(currentPw || '')]);
+    if (!a?.ok) throw new UserError('Your current password is not right.');
+    const pw = String(nextPw || '');
+    if (pw.length < 10 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) throw new UserError('Use at least 10 characters with letters and numbers.');
+    await q(`UPDATE admin_accounts SET password_hash = crypt($2, gen_salt('bf', 10)), password_changed_at = now() WHERE id = $1`, [me.accountId, pw]);
+    await q(`UPDATE admin_sessions SET ended_at = now(), end_reason = 'revoked' WHERE admin_account_id = $1 AND ended_at IS NULL AND id <> $2`, [me.accountId, me.sessionId]);
+    return { ok: true };
+  },
+});
+
+/* ═══════════════════════════════════════════════ the activity record for /api/do */
+const READS = new Set(['audience', 'previewEmail']);
+/* actions whose first argument is a customer (users.id) */
+const UID0 = new Set(['updateUser', 'updateProfile', 'updatePrefs', 'setPassword', 'signOutEverywhere', 'unlock', 'setTwoFactor', 'deleteUser',
+  'saveSubscription', 'extend', 'subQuick', 'removePlan', 'abuseReview', 'licence', 'paymentMethodSave', 'createOrder']);
+/* actions whose first argument is a row that belongs to a customer */
+const OWNER = { revokeSession: 'sessions', device: 'devices', deviceEdit: 'devices', paymentMethod: 'payment_methods', orderStatus: 'orders',
+  orderEdit: 'orders', ticketReply: 'support_tickets', ticketSet: 'support_tickets', ticketDelete: 'support_tickets', noteDelete: 'notifications',
+  noteRead: 'notifications', ideaSave: 'feature_requests', ideaDelete: 'feature_requests' };
+/* the row an action changes, read before and after so the record shows exactly what changed */
+const row = (table, col = 'id') => a => (a[0] == null || a[0] === '' || typeof a[0] === 'object' ? null
+  : [`SELECT to_jsonb(t) AS r FROM eimc.${table} t WHERE ${col}::text = $1 LIMIT 1`, [String(a[0])]]);
+const single = table => () => [`SELECT to_jsonb(t) AS r FROM eimc.${table} t LIMIT 1`, []];
+const SNAP = {
+  updateUser: row('users'), setPassword: row('users'), deleteUser: row('users'),
+  unlock: row('user_security', 'user_id'), setTwoFactor: row('user_security', 'user_id'),
+  updateProfile: row('user_profiles', 'user_id'), updatePrefs: row('notification_preferences', 'user_id'),
+  licence: row('licences', 'user_id'), device: row('devices'), deviceEdit: row('devices'), paymentMethod: row('payment_methods'),
+  orderStatus: row('orders'), orderEdit: row('orders'), ticketSet: row('support_tickets'), ticketDelete: row('support_tickets'),
+  ideaSave: row('feature_requests'), ideaDelete: row('feature_requests'), noteDelete: row('notifications'), noteRead: row('notifications'),
+  planSave: row('plans', 'code'), releaseSave: row('app_releases'), releaseDelete: row('app_releases'),
+  noticeSave: row('announcements'), noticeEnd: row('announcements'), noticeDelete: row('announcements'),
+  policySave: single('app_policy'), relaySwitch: single('app_policy'), relayDeep: single('app_policy'),
+  serviceSave: single('service_status'), houseToken: single('house_broker'), houseTokenClear: single('house_broker'),
+  adminStatus: row('admin_accounts'),
+};
+/* the current subscription: the same before and after even when the action replaces the row */
+const SUB = a => (/^\d{1,18}$/.test(String(a[0] ?? '')) ? [`SELECT to_jsonb(t) - 'id' - 'created_at' AS r FROM eimc.subscriptions t WHERE user_id = $1 AND is_current LIMIT 1`, [String(a[0])]] : null);
+for (const k of ['saveSubscription', 'extend', 'subQuick', 'removePlan']) SNAP[k] = SUB;
+const LABEL = {
+  device: a => `PC ${a[0]}`, deviceEdit: a => `PC ${a[0]}`, orderStatus: a => `order ${a[0]}`, orderEdit: a => `order ${a[0]}`,
+  ticketReply: a => `ticket ${a[0]}`, ticketSet: a => `ticket ${a[0]}`, ticketDelete: a => `ticket ${a[0]}`,
+  ideaSave: a => `idea ${a[0] ?? 'new'}`, ideaDelete: a => `idea ${a[0]}`, planSave: a => `plan ${a[0]}`, planFeature: a => `plan ${a[0]}`,
+  releaseSave: a => `release ${a[0] ?? 'new'}`, releaseDelete: a => `release ${a[0]}`, noticeSave: a => `notice ${a[0] ?? 'new'}`,
+  noticeEnd: a => `notice ${a[0]}`, noticeDelete: a => `notice ${a[0]}`, rowSave: a => `table ${a[0]}`, rowDelete: a => `table ${a[0]}`,
+  policySave: () => 'version policy', relaySwitch: () => 'live data switch', relayDeep: () => '200-level list', serviceSave: () => 'service status',
+  houseToken: () => 'house data account', houseTokenClear: () => 'house data account', notify: a => `message to ${typeof a[0] === 'string' ? a[0] : 'picked people'}`,
+  relayKick: () => 'relay connections', relayRestart: () => 'relay data link', relayAlertAck: a => `relay alert ${a[0]}`,
+  adminSessionEnd: a => `admin session ${a[0]}`, adminSignOutAll: a => `admin account ${a[0]}`, adminStatus: a => `admin account ${a[0]}`,
+  adminPassword: () => 'own admin password',
+};
+/* admin-account actions name the operator they touched, not just a row number */
+async function adminLabel(action, args) {
+  if (!['adminSessionEnd', 'adminSignOutAll', 'adminStatus'].includes(action) || !/^\d{1,18}$/.test(String(args[0] ?? ''))) return null;
+  try {
+    const r = action === 'adminSessionEnd'
+      ? await one(`SELECT a.full_name, a.admin_id FROM admin_sessions s JOIN admin_accounts a ON a.id = s.admin_account_id WHERE s.id = $1`, [String(args[0])])
+      : await one(`SELECT full_name, admin_id FROM admin_accounts WHERE id = $1`, [String(args[0])]);
+    return r ? `${action === 'adminSessionEnd' ? `session ${args[0]} of ` : ''}${r.full_name} (${r.admin_id})` : null;
+  } catch { return null; }
+}
+
+async function snapshot(action, args) {
+  try {
+    if (action === 'rowSave' || action === 'rowDelete') {
+      const [table, pk] = args;
+      const cols = (await tableMeta())[table];
+      if (!cols || !pk || typeof pk !== 'object') return null;
+      const pks = cols.filter(c => c.pk);
+      if (!pks.length || !pks.every(c => Object.hasOwn(pk, c.column_name))) return null;
+      const r = await one(`SELECT to_jsonb(t) AS r FROM eimc.${qi(table)} t WHERE ${pks.map((c, i) => `${qi(c.column_name)}::text = $${i + 1}`).join(' AND ')}`,
+        pks.map(c => String(pk[c.column_name])));
+      return r?.r || null;
+    }
+    const spec = SNAP[action]?.(args);
+    if (!spec) return null;
+    return (await one(spec[0], spec[1]))?.r || null;
+  } catch { return null; }
+}
+
+async function targetUser(action, args, result) {
+  try {
+    if (UID0.has(action) && /^\d{1,18}$/.test(String(args[0] ?? ''))) return String(args[0]);
+    if (action === 'createUser' && result?.id) return String(result.id);
+    const t = OWNER[action];
+    if (t && /^\d{1,18}$/.test(String(args[0] ?? ''))) return (await one(`SELECT user_id FROM eimc.${t} WHERE id = $1`, [String(args[0])]))?.user_id ?? null;
+  } catch { /* the record still says what was done */ }
+  return null;
+}
+
+/* arguments as recorded: secrets by name, plus the positional passwords of setPassword / adminPassword */
+function recordedArgs(action, args) {
+  if (action === 'adminPassword') return ['[hidden]', '[hidden]'];
+  const a = [...args];
+  if (action === 'setPassword' && a[1] != null) a[1] = '[hidden]';
+  return redact(a);
+}
+
 export default guarded(async (req, res) => {
   if (req.method !== 'POST') throw new UserError('Method not allowed.', 405);
   const b = await body(req);
   const fn = Object.hasOwn(actions, b.action) ? actions[b.action] : null;
   if (!fn) throw new UserError('Unknown action.');
-  const result = await fn(Array.isArray(b.args) ? b.args : []);
-  return send(res, 200, result ?? { ok: true });
+  const args = Array.isArray(b.args) ? b.args : [];
+  const read = READS.has(b.action);
+  const target = (await adminLabel(b.action, args)) || LABEL[b.action]?.(args) || null;
+  const t0 = Date.now();
+  const before = read ? null : await snapshot(b.action, args);
+  let targetId = read ? null : await targetUser(b.action, args, null);   // before a delete removes the row
+  try {
+    const result = await fn(args);
+    if (!targetId && !read) targetId = await targetUser(b.action, args, result);
+    const after = read ? null : await snapshot(b.action, args);
+    const changes = read ? null : diff(before, after);
+    await logActivity({ kind: read ? 'view' : 'change', action: b.action, targetUserId: targetId, target,
+      details: { args: recordedArgs(b.action, args), ...(changes ? { changes } : {}), ...(before && !after && !read ? { removed: redact(before) } : {}),
+                 ...(result && typeof result === 'object' && !Array.isArray(result) ? { result: redact(result) } : {}) },
+      ms: Date.now() - t0 });
+    return send(res, 200, result ?? { ok: true });
+  } catch (e) {
+    await logActivity({ kind: read ? 'view' : 'change', action: b.action, targetUserId: targetId, target,
+      details: { args: recordedArgs(b.action, args) }, error: e?.message || String(e), ms: Date.now() - t0 });
+    throw e;
+  }
 });
+

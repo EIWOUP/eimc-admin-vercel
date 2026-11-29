@@ -67,19 +67,19 @@ function show(view, ctx) {
   });
   if (tab === 'audit') dataTable(host, {
     rows: D.audit, placeholder: 'Search action, person, details…',
-    search: a => [a.action, a.actor, a.full_name, a.client_id, JSON.stringify(a.details || '')].join(' '),
+    search: a => [a.action, a.actor, a.admin_name, a.full_name, a.client_id, JSON.stringify(a.details || '')].join(' '),
     chips: [{ key: 'all', label: 'All' }, { key: 'admin', label: 'By admin', test: a => a.actor === 'admin' }, { key: 'customer', label: 'By customers', test: a => a.actor === 'customer' },
-      { key: 'system', label: 'System', test: a => !['admin', 'customer'].includes(a.actor) }, { key: 'sec', label: 'Admin sign-ins', test: a => /^admin\.login/.test(a.action) }],
+      { key: 'system', label: 'System', test: a => !['admin', 'customer'].includes(a.actor) }, { key: 'sec', label: 'Old admin sign-ins', test: a => /^admin\.login/.test(a.action) }],
     sort: { col: 0, dir: 'desc' }, pageSize: 30,
     columns: [
       { label: 'When', sort: a => +new Date(a.at), cls: 'nw', render: a => html`${dtime(a.at)}<small>${ago(a.at)}</small>` },
-      { label: 'By', sort: a => a.actor, render: a => html`<span class="st-pill ${a.actor === 'admin' ? 'vio' : a.actor === 'customer' ? 'info' : 'mute'}">${a.actor}</span>` },
+      { label: 'By', sort: a => a.admin_name || a.actor, render: a => html`<span class="st-pill ${a.actor === 'admin' ? 'vio' : a.actor === 'customer' ? 'info' : 'mute'}">${a.actor}</span>${a.admin_name ? html`<small>${a.admin_name}</small>` : ''}` },
       { label: 'Action', cls: 'mono', sort: a => a.action, render: a => (a.action === 'admin.login_failed' ? html`<span style="color:var(--red-t)">${a.action}</span>` : a.action) },
       { label: 'Account', render: a => (a.user_id ? who(a) : html`<span class="muted">—</span>`) },
       { label: 'Details', render: a => html`<span class="cell" title="${a.details ? JSON.stringify(a.details) : ''}">${a.details ? Object.entries(a.details).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : '—'}</span>` },
     ],
     onRow: a => a.user_id && ctx.nav(`#/users/${a.user_id}?tab=activity`),
-    csv: 'eimc-audit', csvCols: ['at', 'actor', 'action', 'client_id', 'full_name', 'details'],
+    csv: 'eimc-audit', csvCols: ['at', 'actor', 'admin_id', 'admin_name', 'action', 'client_id', 'full_name', 'details'],
   });
   if (tab === 'ips') dataTable(host, {
     rows: D.ips, key: 'ip', search: r => r.ip, placeholder: 'Search IP…',

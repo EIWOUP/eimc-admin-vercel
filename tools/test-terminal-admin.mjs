@@ -5,7 +5,8 @@
 // SAFETY: refuses any database that is not on localhost or whose name does not contain "test",
 // because it changes releases, the version policy, service status and devices. Make one with
 //   C:\EIMC\DB\setup-database.ps1 -Database eimc_admin_test
-// It starts its own dev server with throwaway admin credentials and a throwaway broker key.
+// It starts its own dev server with a throwaway admin account (made in the test database) and a
+// throwaway broker key, and checks that every admin sign-in, change, query and page is recorded.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -21,12 +22,13 @@ if (!m || !/test/.test(m[3])) {
 }
 
 const rnd = n => crypto.randomBytes(n).toString('base64url');
-const ADMIN = { id: 'qa-admin', password: rnd(18), secret: rnd(32) };
+const ADMIN = { id: '', password: rnd(18), secret: rnd(32) };
+const IP = `10.77.${1 + Math.floor(Math.random() * 250)}.${1 + Math.floor(Math.random() * 250)}`;   // fresh per run: failed sign-ins lock an address
 const BROKER_KEY = rnd(40);
 const PORT = 4100 + Math.floor(Math.random() * 800);
 const BASE = `http://localhost:${PORT}`;
 const server = spawn(process.execPath, [path.join(root, 'tools', 'dev-server.mjs')], {
-  env: { ...process.env, PORT: String(PORT), ADMIN_ID: ADMIN.id, ADMIN_PASSWORD: ADMIN.password, ADMIN_SECRET: ADMIN.secret,
+  env: { ...process.env, PORT: String(PORT), ADMIN_SECRET: ADMIN.secret,
          EIMC_BROKER_KEY: BROKER_KEY, RELAY_URL: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -39,7 +41,7 @@ const sql = async (t, p) => (await db.query(t, p)).rows;
 let passed = 0, cookie = '';
 const ok = (c, what) => { if (!c) throw new Error(`FAIL: ${what}`); passed++; console.log(`ok  ${what}`); };
 async function req(method, url, data, headers = {}) {
-  const r = await fetch(BASE + url, { method, headers: { 'content-type': 'application/json', cookie, ...headers },
+  const r = await fetch(BASE + url, { method, headers: { 'content-type': 'application/json', 'x-forwarded-for': IP, 'x-vercel-ip-city': 'Surat', 'x-vercel-ip-country': 'IN', cookie, ...headers },
     body: data === undefined ? undefined : JSON.stringify(data) });
   const sc = r.headers.get('set-cookie'); if (sc && sc.startsWith('eimc_admin=')) cookie = sc.split(';')[0];
   let json = null; try { json = await r.json(); } catch { /* */ }
@@ -51,11 +53,18 @@ const jwt = claims => [{ typ: 'JWT', alg: 'HS512' }, claims].map(o => Buffer.fro
 
 async function main() {
   for (let i = 0; i < 50; i++) { try { await fetch(BASE + '/api/auth'); break; } catch { await new Promise(r => setTimeout(r, 100)); } }
+  // a throwaway operator for this run (admin IDs: ADMIN$EIMC + 8 digits or letters)
+  const made = (await sql(`INSERT INTO admin_accounts (full_name, password_hash, created_by) VALUES ('QA Admin', crypt($1, gen_salt('bf', 4)), 'test')
+                           RETURNING id, admin_id`, [ADMIN.password]))[0];
+  ADMIN.id = made.admin_id; ADMIN.account = made.id;
+  ok(/^ADMIN\$EIMC\d{8}$/.test(ADMIN.id), `a new admin account gets an ADMIN$EIMC + 8 digit ID (${ADMIN.id})`);
 
   let r = await get('access');
   ok(r.status === 401, 'views need an admin session');
-  r = await req('POST', '/api/auth', { action: 'login', id: ADMIN.id, password: ADMIN.password });
-  ok(r.status === 200 && cookie, 'admin signs in');
+  r = await req('POST', '/api/auth', { action: 'login', id: `${ADMIN.id.slice(0, 10).toLowerCase()} ${ADMIN.id.slice(10)}`, password: ADMIN.password });
+  ok(r.status === 200 && cookie, 'admin signs in (ID typed in small letters with a space)');
+  r = await req('GET', '/api/auth');
+  ok(r.json.admin?.id === ADMIN.id && r.json.admin?.name === 'QA Admin' && r.json.admin?.sessionId, 'the session knows which operator it is');
   r = await req('POST', '/api/do', { action: 'serviceSave', args: [{ is_down: true, reason: 'x' }] }, { origin: 'https://evil.example' });
   ok(r.status === 403, 'cross-site write refused');
 
@@ -216,6 +225,102 @@ async function main() {
       'admin.house_token.saved', 'admin.device.block', 'admin.licence.signout_all', 'admin.abuse.reviewed'].every(a => acts.includes(a)), 'every change is in the audit log');
   const leaked = await sql(`SELECT count(*)::int n FROM audit_log WHERE details::text LIKE '%' || $1 || '%'`, [good.slice(10, 40)]);
   ok(leaked[0].n === 0, 'the audit log never holds the Dhan token');
+
+  // ---- admin activity (DB 14): who did what, from where, with before and after
+  const me = (await req('GET', '/api/auth')).json.admin;
+  const rec = (where, p = []) => sql(`SELECT * FROM admin_activity WHERE ${where} ORDER BY id`, p);
+  let x = await rec(`kind = 'login' AND admin_account_id = $1`, [ADMIN.account]);
+  ok(x.length === 1 && String(x[0].session_id) === String(me.sessionId) && x[0].ip === IP && x[0].city === 'Surat' && x[0].country === 'IN',
+     'the sign-in is recorded with session, IP and place');
+  ok(+(await sql(`SELECT count(*) n FROM audit_log WHERE actor = 'admin' AND admin_account_id = $1`, [ADMIN.account]))[0].n > 5, 'audit lines name the operator');
+  x = await rec(`kind = 'change' AND action = 'device' AND target_user_id = $1 AND details->'args'->>1 = 'block'`, [d.user_id]);
+  ok(x.length === 1 && x[0].details.changes?.blocked?.[0] === false && x[0].details.changes?.blocked?.[1] === true && x[0].duration_ms >= 0 && x[0].admin_account_id == ADMIN.account,
+     'a change is recorded with the customer it touched and before / after');
+  x = await rec(`kind = 'change' AND action = 'device' AND details->'args'->>1 = 'explode'`);
+  ok(x.length === 1 && x[0].result === 'error' && x[0].error, 'a refused change is recorded as an error with the reason');
+  x = await rec(`kind = 'change' AND action = 'houseToken'`);
+  const allText = (await sql(`SELECT string_agg(details::text, ' ') t FROM admin_activity`))[0].t || '';
+  ok(x.length >= 1 && !allText.includes(good.split('.')[1]) && x[0].details.args[0].token === '[hidden]', 'the activity record never holds the data token');
+  const pw = 'Qa-' + rnd(9);
+  r = await doA('setPassword', d.user_id, pw, false);
+  ok(r.status === 200, 'set a customer password');
+  x = await rec(`kind = 'change' AND action = 'setPassword'`);
+  ok(x.length === 1 && x[0].details.args[1] === '[hidden]' && !JSON.stringify(x[0].details).includes(pw) && x[0].details.changes?.password_hash?.[1] === '[hidden]',
+     'a customer password is recorded as changed, never in clear');
+  r = await req('POST', '/api/sql', { sql: 'SELECT 41 + 1 AS answer' });
+  ok(r.status === 200 && r.json.ok, 'SQL console query runs');
+  x = await rec(`kind = 'sql' AND details->>'sql' = 'SELECT 41 + 1 AS answer'`);
+  ok(x.length === 1 && x[0].action === 'sql_read' && x[0].details.rows === 1, 'every SQL statement is recorded with its text and result');
+  r = await req('POST', '/api/sql', { sql: 'SELECT nope FROM nowhere' });
+  x = await rec(`kind = 'sql' AND result = 'error'`);
+  ok(x.length === 1 && /nowhere/.test(x[0].error), 'a failing SQL statement is recorded with the error');
+  for (let i = 0; i < 3; i++) await get('abuse');
+  x = await rec(`kind = 'view' AND action = 'abuse' AND session_id = $1`, [me.sessionId]);
+  ok(x.length === 1, `pages opened are recorded once per 2 minutes, not on every refresh (${x.length})`);
+  await get('user', { id: d.user_id });
+  x = await rec(`kind = 'view' AND action = 'user' AND target_user_id = $1`, [d.user_id]);
+  ok(x.length >= 1, 'opening a customer is recorded against that customer');
+  ok(!(await rec(`kind = 'view' AND action = 'pulse'`)).length, 'the top-bar pulse is not recorded');
+
+  r = await get('adminActivity');
+  ok(r.status === 200 && r.json.admins.some(a => a.admin_id === ADMIN.id && a.open_sessions >= 1 && a.changes_all > 5) &&
+     r.json.sessions.some(s => String(s.id) === String(me.sessionId) && !s.ended_at) && r.json.activity.length > 10 && String(r.json.me.accountId) === String(ADMIN.account),
+     'the Admin activity page lists operators, sessions and activity');
+
+  // failed sign-ins: wrong password, unknown ID, disabled account
+  const keep = cookie;
+  const pw2 = rnd(12);
+  const other = (await sql(`INSERT INTO admin_accounts (admin_id, full_name, password_hash, status, created_by)
+                            VALUES (new_admin_id('letters'), 'QA Other', crypt($1, gen_salt('bf', 4)), 'active', 'test') RETURNING id, admin_id`, [pw2]))[0];
+  ok(/^ADMIN\$EIMC[A-Z]{8}$/.test(other.admin_id), `a letters admin ID can be made (${other.admin_id})`);
+  r = await req('POST', '/api/auth', { action: 'login', id: ADMIN.id, password: 'wrong-password' });
+  ok(r.status === 401, 'wrong password refused');
+  r = await req('POST', '/api/auth', { action: 'login', id: 'ADMIN$EIMC00000000', password: 'x' });
+  ok(r.status === 401, 'unknown admin ID refused');
+  r = await doA('adminStatus', ADMIN.account, 'disabled');
+  ok(r.status === 400 && /own account/.test(r.json.error), 'you cannot disable yourself');
+  r = await doA('adminStatus', other.id, 'disabled');
+  ok(r.status === 200, 'disable another operator');
+  r = await req('POST', '/api/auth', { action: 'login', id: other.admin_id, password: pw2 }, { cookie: '' });
+  cookie = keep;
+  ok(r.status === 401 && /disabled/.test(r.json.error), 'a disabled operator cannot sign in');
+  x = await rec(`kind = 'login_failed' AND ip = $1::inet`, [IP]);
+  ok(['login_bad_password', 'login_unknown_id', 'login_disabled'].every(a => x.some(y => y.action === a)) && x.find(y => y.action === 'login_unknown_id').admin_id === 'ADMIN$EIMC00000000',
+     'failed sign-ins are recorded with the reason and what was typed');
+  r = await doA('adminStatus', other.id, 'active');
+
+  // a second session of the other operator, ended from here
+  r = await req('POST', '/api/auth', { action: 'login', id: other.admin_id, password: pw2 }, { cookie: '' });
+  const otherCookie = cookie; cookie = keep;
+  ok(r.status === 200 && otherCookie !== keep, 'the other operator signs in');
+  const os = (await sql(`SELECT id FROM admin_sessions WHERE admin_account_id = $1 AND ended_at IS NULL`, [other.id]))[0];
+  r = await doA('adminSessionEnd', os.id);
+  ok(r.status === 200 && r.json.self === false, 'end another operator\'s session');
+  r = await req('GET', '/api/q?v=pulse', undefined, { cookie: otherCookie });
+  ok(r.status === 401, 'an ended session stops working at once');
+  ok((await sql(`SELECT end_reason FROM admin_sessions WHERE id = $1`, [os.id]))[0].end_reason === 'revoked', 'and is marked ended by an admin');
+
+  // own password change ends the other sessions only
+  r = await doA('adminPassword', 'not-it', 'NewPassword123');
+  ok(r.status === 400, 'changing your password needs the current one');
+  r = await doA('adminPassword', ADMIN.password, 'short1');
+  ok(r.status === 400, 'a weak new password is refused');
+  x = await rec(`action = 'adminPassword'`);
+  ok(x.every(y => JSON.stringify(y.details) === '{"args":["[hidden]","[hidden]"]}'), 'password changes are recorded without the passwords');
+
+  // sign-out
+  r = await req('POST', '/api/auth', { action: 'logout' });
+  ok(r.status === 200, 'sign out');
+  ok((await sql(`SELECT ended_at IS NOT NULL AS ended, end_reason FROM admin_sessions WHERE id = $1`, [me.sessionId]))[0].end_reason === 'signed_out', 'the session is closed as signed out');
+  ok((await rec(`kind = 'logout' AND session_id = $1`, [me.sessionId])).length === 1, 'the sign-out is recorded');
+  r = await req('GET', '/api/q?v=pulse', undefined, { cookie: keep });
+  ok(r.status === 401, 'the old cookie no longer works');
+
+  // lock-out: 5 failures for one admin ID in 15 minutes
+  for (let i = 0; i < 5; i++) await req('POST', '/api/auth', { action: 'login', id: other.admin_id, password: 'bad' + i }, { 'x-forwarded-for': `10.78.0.${i + 1}` });
+  r = await req('POST', '/api/auth', { action: 'login', id: other.admin_id, password: pw2 }, { 'x-forwarded-for': '10.78.0.9' });
+  ok(r.status === 429, 'five failures for one admin ID lock it for 15 minutes, even with the right password');
+  ok((await rec(`kind = 'login_failed' AND action = 'login_locked' AND admin_id = $1`, [other.admin_id])).length >= 1, 'the locked attempt is recorded');
 }
 
 main()

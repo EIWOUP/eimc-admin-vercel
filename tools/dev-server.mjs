@@ -1,6 +1,6 @@
 // Local test server for EIMC-Admin: serves the pages like Vercel does and runs api/*.js.
 //   npm run dev            -> http://localhost:4000
-// Settings come from .env.local (never committed): DATABASE_URL, ADMIN_ID, ADMIN_PASSWORD, ADMIN_SECRET, mail keys.
+// Settings come from .env.local (never committed): DATABASE_URL, ADMIN_SECRET, mail keys. Admin accounts are in the database.
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -45,4 +45,4 @@ http.createServer(async (req, res) => {
   } catch (e) {
     console.error(e); if (!res.headersSent) { res.statusCode = 500; res.end('Server error'); }
   }
-}).listen(PORT, () => console.log(`EIMC-Admin on http://localhost:${PORT}  (db: ${process.env.DATABASE_URL ? 'set' : 'NOT SET'}, admin: ${process.env.ADMIN_ID ? 'set' : 'NOT SET'})`));
+}).listen(PORT, () => console.log(`EIMC-Admin on http://localhost:${PORT}  (db: ${process.env.DATABASE_URL ? 'set' : 'NOT SET'}, session key: ${(process.env.ADMIN_SECRET || '').length >= 16 ? 'set' : 'NOT SET'})`));

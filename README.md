@@ -15,7 +15,8 @@ and the light/dark switch with its particle dissolve.
    npm run dev
    ```
 
-3. Open http://localhost:4000 and sign in with the admin ID and password from `.env.local`.
+3. Open http://localhost:4000 and sign in with your admin ID (`ADMIN$EIMC` + 8 digits or letters) and password.
+   Accounts live in the database table `admin_accounts`; make or reset them with `tools/admin-account.mjs` (see the top of that file).
 
 `.env.local` already points at the local `eimc` database, the same one `C:\EIMC\eimc.vercel.app.v1.25.218.93`
 uses on port 3000. Edits to `api/*.js` route files are picked up without a restart. Shared modules
@@ -26,7 +27,8 @@ uses on port 3000. Edits to `api/*.js` route files are picked up without a resta
 | Page | What it does |
 |---|---|
 | Overview | MRR, ARR, revenue, growth, sign-ins, usage heatmap (IST), funnel, plan mix, ending-soon, payment trouble, live activity feed |
-| Activity | Every sign-in attempt, live sessions (revoke), the full audit trail, IPs with failures |
+| Activity | Every customer sign-in attempt, live sessions (revoke), the full audit trail (with the admin who wrote each line), IPs with failures |
+| Admin activity | The admin accounts (sign-in state, last sign-in, place, device, changes, failed sign-ins; end sessions, disable/enable, change my password), every admin sign-in session, and everything each admin did: changes with before/after and the customer affected, SQL statements, pages opened, failed sign-ins with what was typed. Filter by admin, search, CSV, and a detail view per line. |
 | Users | Search, filter (paying, trial, website sign-ups, at risk, idle…), health score, CSV export, bulk email/push, +30 days, suspend. Customers who created their own account on eimc.vercel.app carry a **Website** tag (`users.signup_source`). |
 | User | Everything the customer sees, editable: client ID, name, email, mobile, member-since date, status, verification, profile and billing/GST details, notification switches, plan, cycle, price, dates, seats, licence key, Dhan client and date, PCs (name, OS, version), sessions, 2-step, orders (item, date, amount, discount, GST, coupon, invoice no.), payment methods (add/edit), messages (read/unread/delete), tickets, timeline. Passwords are bcrypt hashes and cannot be shown; set a new one (typed or generated, visible before saving) instead. **Licence & PCs**: which PCs are signed in to EIMC Terminal, *Sign out PC* (frees its slot; it can sign in again), *Block* (that PC can never use this account again; *Unblock* undoes it), *Sign out all terminals*, a warning when one PC is on several accounts, and the customer's terminal sign-in log. |
 | Subscriptions | Every current plan, MRR by plan, ending soon, one-click +30 days |
@@ -55,7 +57,8 @@ Shortcuts: **Ctrl K** or **/** opens search, **R** refreshes.
 
 1. Create a new Vercel project from this folder (no build step; it is static pages + `/api` functions).
 2. Add environment variables: `DATABASE_URL` (the same pooled Neon URL the live site uses),
-   `ADMIN_ID`, `ADMIN_PASSWORD`, `ADMIN_SECRET` (32+ random characters), and the mail keys if you want email.
+   `ADMIN_SECRET` (32+ random characters; it signs the session cookie), and the mail keys if you want email.
+   `ADMIN_ID` / `ADMIN_PASSWORD` are no longer used: operators sign in with their own account from `admin_accounts` (DB script 14).
    For EIMC Terminal: `EIMC_BROKER_KEY` (32+ random characters; encrypts the house Dhan token, and
    the relay server needs the **same** value) and, once the relay runs, `RELAY_URL` and `RELAY_ADMIN_TOKEN`.
 3. Deploy. The site sends `noindex` and refuses to be framed.
@@ -74,5 +77,8 @@ its own server with throwaway admin credentials and broker key, and runs 55 chec
 - One admin account, from the environment. The session is an HMAC-signed, HttpOnly, SameSite=Strict
   cookie: 12 hours, or 7 days with "keep me signed in".
 - 6 failed sign-ins from one IP in 15 minutes locks that IP out for the rest of the window.
-- Every write is checked for same-origin and logged to `audit_log` with actor `admin`.
-- Use a long `ADMIN_PASSWORD` before deploying. The admin can change and delete anything.
+- Every write is checked for same-origin and logged to `audit_log` with actor `admin` and the operator's account.
+- Every request by an operator (sign-in, change, SQL, page) is recorded in `admin_activity` with IP, place and browser; passwords and tokens are never stored.
+- Sessions live in `admin_sessions`: ending one, disabling an account or changing a password signs that browser out at once.
+- Five failed sign-ins for one admin ID, or six from one address, lock sign-in for 15 minutes.
+- Use long passwords. An admin can change and delete anything.

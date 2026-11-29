@@ -4,12 +4,13 @@
    command palette (Ctrl K), keyboard shortcuts, sign-out.
    Pages live in js/admin/p-*.js and are loaded on first visit.
    ════════════════════════════════════════════════════════════════════ */
-import { $, $$, api, html, put, icon, esc, raw, toast, fail, lights, debounce, ago, avatar, subPill, inr, skeleton } from './core.js';
+import { $, $$, api, html, put, icon, esc, raw, toast, fail, lights, debounce, ago, avatar, subPill, inr, skeleton, initials } from './core.js';
 import { mountThemeToggle } from '/js/theme-toggle.js';
 
 const PAGES = {
   overview: { title: 'Overview', icon: 'grid', load: () => import('./p-overview.js') },
   activity: { title: 'Activity', icon: 'pulse', load: () => import('./p-activity.js') },
+  admins:   { title: 'Admin activity', icon: 'shield', load: () => import('./p-admins.js') },
   users:    { title: 'Users', icon: 'users', load: () => import('./p-users.js'), badge: 'users' },
   user:     { title: 'User', icon: 'user', load: () => import('./p-user.js'), hidden: true, parent: 'users' },
   subs:     { title: 'Subscriptions', icon: 'layers', load: () => import('./p-subs.js'), badge: 'at_risk', hot: true },
@@ -25,7 +26,7 @@ const PAGES = {
   db:       { title: 'Database', icon: 'db', load: () => import('./p-db.js') },
   sql:      { title: 'SQL console', icon: 'code', load: () => import('./p-sql.js') },
 };
-const GROUPS = [['Analyse', ['overview', 'activity']], ['People', ['users', 'subs']], ['Terminal', ['access', 'market', 'relay', 'abuse']], ['Money', ['orders', 'plans']],
+const GROUPS = [['Analyse', ['overview', 'activity', 'admins']], ['People', ['users', 'subs']], ['Terminal', ['access', 'market', 'relay', 'abuse']], ['Money', ['orders', 'plans']],
   ['Reach', ['messages']], ['Help', ['support', 'ideas']], ['Data', ['db', 'sql']]];
 
 const view = $('#view');
@@ -201,7 +202,11 @@ mountThemeToggle();
   try {
     const a = await api.auth();
     if (!a.admin) return location.replace('index.html?next=' + encodeURIComponent(location.hash));
-    $('#me-id').textContent = `ID ${a.admin.id} · session ends ${new Date(a.admin.exp).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+    $('#me-id').textContent = `${a.admin.id} · session ends ${new Date(a.admin.exp).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+    $('#me-name').textContent = a.admin.name || 'EIMC Admin';
+    $$('#me .acct-av').forEach(el => { el.textContent = initials(a.admin.name || 'Admin'); });
+    $('#me .acct-plan').textContent = String(a.admin.name || 'Admin').split(' ')[0];
+    window.__admin = a.admin;
     window.__mail = a.mail;
   } catch (e) { return; }
   route();

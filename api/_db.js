@@ -3,6 +3,7 @@
    live site reads. DATABASE_URL comes from Vercel (Neon integration) or
    from .env.local when testing on this PC. Files starting with "_" are not routes. */
 import pg from 'pg';
+import { current } from './_ctx.js';
 
 const raw = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
 const local = !raw || /@(localhost|127\.0\.0\.1)[:/]/.test(raw);
@@ -40,8 +41,9 @@ export async function tx(fn) {
   } finally { c.release(); }
 }
 
-/* every admin change leaves a line in audit_log (actor = 'admin') */
+/* every admin change leaves a line in audit_log (actor = 'admin'), naming the operator */
 export function audit(db, userId, action, details) {
-  return (db || pool).query(`INSERT INTO audit_log (user_id, actor, action, details) VALUES ($1, 'admin', $2, $3)`,
-    [userId || null, action, details ? JSON.stringify(details) : null]);
+  const accountId = current()?.admin?.accountId || null;
+  return (db || pool).query(`INSERT INTO audit_log (user_id, actor, action, details, admin_account_id) VALUES ($1, 'admin', $2, $3, $4)`,
+    [userId || null, action, details ? JSON.stringify(details) : null, accountId]);
 }

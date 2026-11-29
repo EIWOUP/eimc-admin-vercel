@@ -1,8 +1,11 @@
 /* GET /api/q?v=<view>[&id=..]   - every read the admin makes.
    Views: overview, users, user, subs, orders, activity, tickets, ticket, ideas, plans,
-          messages, tables, table, search, pulse, access, cutoff, market, relay, relayHistory, abuse */
-import { many, one } from './_db.js';
+          messages, tables, table, search, pulse, access, cutoff, market, relay, relayHistory, abuse, adminActivity
+   Every view but the top-bar pulse is written to admin_activity (kind 'view'). */
+import { many, one, q } from './_db.js';
 import { UserError, guarded, query, send } from './_auth.js';
+import { current } from './_ctx.js';
+import { logView, redact } from './_activity.js';
 import { mailMode } from './_mail.js';
 
 const TZ = 'Asia/Kolkata';
@@ -235,8 +238,9 @@ async function activity() {
             FROM login_history h LEFT JOIN users u ON u.id = h.user_id ORDER BY h.at DESC LIMIT 500`),
     many(`SELECT s.id, s.user_id, u.client_id, u.full_name, s.kind, s.device_label, host(s.ip_address) AS ip, s.created_at, s.last_used_at, s.expires_at
             FROM sessions s JOIN users u ON u.id = s.user_id WHERE NOT s.revoked AND s.expires_at > now() ORDER BY s.last_used_at DESC NULLS LAST`),
-    many(`SELECT a.id, a.user_id, u.client_id, u.full_name, a.actor, a.action, a.details, a.at
-            FROM audit_log a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.at DESC LIMIT 500`),
+    many(`SELECT a.id, a.user_id, u.client_id, u.full_name, a.actor, a.action, a.details, a.at, aa.full_name AS admin_name, aa.admin_id
+            FROM audit_log a LEFT JOIN users u ON u.id = a.user_id LEFT JOIN admin_accounts aa ON aa.id = a.admin_account_id
+           ORDER BY a.at DESC LIMIT 500`),
     many(`SELECT host(ip_address) AS ip, count(*)::int AS n, count(*) FILTER (WHERE NOT success)::int AS bad,
                  count(DISTINCT user_id)::int AS users, max(at) AS last
             FROM login_history WHERE ip_address IS NOT NULL AND at > now() - interval '30 days' GROUP BY 1 ORDER BY bad DESC, n DESC LIMIT 20`),
@@ -549,7 +553,42 @@ const pulseRow = () => one(`SELECT
                           UNION ALL SELECT max(at) FROM audit_log WHERE action NOT LIKE 'admin.login%') x) AS last_event,
     now() AS db_time`);
 
+/* ════════════════════════════════════════════════ admin activity: operators, their sign-ins, everything they did */
+async function adminActivity() {
+  await q(`UPDATE admin_sessions SET ended_at = expires_at, end_reason = 'expired' WHERE ended_at IS NULL AND expires_at <= now()`);
+  const [admins, sessions, activity, daily] = await Promise.all([
+    many(`SELECT a.id, a.admin_id, a.full_name, a.email, a.status, a.created_at, a.created_by, a.password_changed_at, a.last_login_at,
+                 host(a.last_login_ip) AS last_login_ip, ls.city AS last_city, ls.region AS last_region, ls.country AS last_country, ls.user_agent AS last_ua,
+                 (SELECT max(x.at) FROM admin_activity x WHERE x.admin_account_id = a.id) AS last_action_at,
+                 (SELECT count(*) FROM admin_sessions s WHERE s.admin_account_id = a.id AND s.ended_at IS NULL)::int AS open_sessions,
+                 (SELECT count(*) FROM admin_sessions s WHERE s.admin_account_id = a.id)::int AS sessions_all,
+                 (SELECT count(*) FROM admin_activity x WHERE x.admin_account_id = a.id AND x.kind IN ('change','sql') AND x.at > now() - interval '7 days')::int AS changes_7d,
+                 (SELECT count(*) FROM admin_activity x WHERE x.admin_account_id = a.id AND x.kind IN ('change','sql'))::int AS changes_all,
+                 (SELECT count(*) FROM admin_activity x WHERE x.admin_id = a.admin_id AND x.kind = 'login_failed' AND x.at > now() - interval '24 hours')::int AS fails_24h
+            FROM admin_accounts a
+            LEFT JOIN LATERAL (SELECT city, region, country, user_agent FROM admin_sessions s WHERE s.admin_account_id = a.id ORDER BY s.created_at DESC LIMIT 1) ls ON true
+           ORDER BY a.id`),
+    many(`SELECT s.id, s.admin_account_id, a.admin_id, a.full_name, s.remember, host(s.ip) AS ip, s.user_agent, s.city, s.region, s.country,
+                 s.created_at, s.last_seen_at, s.expires_at, s.ended_at, s.end_reason,
+                 (SELECT count(*) FROM admin_activity x WHERE x.session_id = s.id AND x.kind IN ('change','sql'))::int AS changes,
+                 (SELECT count(*) FROM admin_activity x WHERE x.session_id = s.id AND x.kind = 'view')::int AS views
+            FROM admin_sessions s JOIN admin_accounts a ON a.id = s.admin_account_id
+           ORDER BY s.created_at DESC LIMIT 1000`),
+    many(`SELECT x.id, x.at, x.admin_account_id, coalesce(a.admin_id, x.admin_id) AS admin_id, a.full_name, x.session_id, x.kind, x.action,
+                 x.target_user_id, u.full_name AS target_name, u.client_id AS target_client_id, x.target, x.details, x.result, x.error, x.duration_ms,
+                 host(x.ip) AS ip, x.user_agent, x.city, x.region, x.country
+            FROM admin_activity x LEFT JOIN admin_accounts a ON a.id = x.admin_account_id LEFT JOIN users u ON u.id = x.target_user_id
+           ORDER BY x.at DESC, x.id DESC LIMIT 5000`),
+    many(`SELECT to_char(date_trunc('day', at AT TIME ZONE '${TZ}'), 'YYYY-MM-DD') AS day,
+                 count(*) FILTER (WHERE kind IN ('change','sql'))::int AS changes, count(*) FILTER (WHERE kind = 'login')::int AS logins,
+                 count(*) FILTER (WHERE kind = 'login_failed')::int AS fails, count(*) FILTER (WHERE kind = 'view')::int AS views
+            FROM admin_activity WHERE at > now() - interval '30 days' GROUP BY 1 ORDER BY 1`),
+  ]);
+  return { admins, sessions, activity, daily, me: current()?.admin || null };
+}
+
 const VIEWS = {
+  adminActivity: () => adminActivity(),
   overview: () => overview(),
   users: () => users(),
   user: qs => user(id(qs.id)),
@@ -578,5 +617,14 @@ export default guarded(async (req, res) => {
   const qs = query(req);
   const fn = Object.hasOwn(VIEWS, qs.v) ? VIEWS[qs.v] : null;
   if (!fn) throw new UserError('Unknown view.');
-  return send(res, 200, await fn(qs));
+  const t0 = Date.now();
+  const params = Object.fromEntries(Object.entries(qs).filter(([k]) => k !== 'v' && k !== '_'));
+  const who = qs.v === 'user' && /^\d{1,18}$/.test(String(qs.id)) ? String(qs.id) : null;
+  let out;
+  try { out = await fn(qs); } catch (e) {
+    if (qs.v !== 'pulse') await logView({ action: qs.v, targetUserId: who, details: Object.keys(params).length ? redact(params) : null, error: e?.message || String(e), ms: Date.now() - t0 });
+    throw e;
+  }
+  if (qs.v !== 'pulse') await logView({ action: qs.v, targetUserId: who, details: Object.keys(params).length ? redact(params) : null, ms: Date.now() - t0 });
+  return send(res, 200, out);
 });
