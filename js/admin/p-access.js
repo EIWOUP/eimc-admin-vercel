@@ -21,6 +21,7 @@ export async function render(root, ctx) {
   CTX = ctx;
   D = await api.get('access');
   const p = D.policy, s = D.service, t = D.totals;
+  const planned = s.planned_end && new Date(s.planned_end) > new Date();       // DB 15: maintenance announced in advance
   const latest = D.releases.find(r => r.is_latest && r.channel === 'stable');
   const older = v => v !== 'unknown' && p.min_supported_version !== NONE && cmp(v, p.min_supported_version) < 0;
 
@@ -57,7 +58,15 @@ export async function render(root, ctx) {
         <div class="fld"><label>Expected back</label><input name="expected_back_at" type="datetime-local" value="${isoLocal(s.expected_back_at)}"></div>
         <div class="fld wide"><label>Message for customers</label><textarea name="message" rows="2" maxlength="1000" placeholder="We are upgrading the data servers. Back by 6 PM.">${s.message || ''}</textarea></div>
       </div>
-      <div class="form-f"><span class="mini">Reaches every terminal within about a minute.</span><div class="btns"><button class="btn btn-sm btn-gold" type="submit">Save</button></div></div>
+      <hr class="sep">
+      <div class="card-h" style="margin-bottom:10px"><h2>Planned maintenance</h2><div class="r">${planned ? html`<span class="st-pill warn">Planned</span>` : html`<span class="st-pill mute">None</span>`}</div></div>
+      <p class="mini" style="margin:0 0 14px">Tell customers <b>before</b> it happens. It shows in the terminal's Notifications until the end time, and pops up an hour before it starts. It does not take anything down: switch <b>Service is down</b> on when the work begins.</p>
+      <div class="form-g">
+        <div class="fld"><label>Starts</label><input name="planned_start" type="datetime-local" value="${isoLocal(s.planned_start)}"></div>
+        <div class="fld"><label>Ends</label><input name="planned_end" type="datetime-local" value="${isoLocal(s.planned_end)}"></div>
+        <div class="fld wide"><label>What customers read</label><textarea name="planned_message" rows="2" maxlength="1000" placeholder="Live data will pause while we upgrade the servers.">${s.planned_message || ''}</textarea></div>
+      </div>
+      <div class="form-f"><span class="mini">Reaches every terminal within about 5 minutes.</span><div class="btns"><button class="btn btn-sm btn-quiet" type="button" id="plan-clear">Clear planned</button><button class="btn btn-sm btn-gold" type="submit">Save</button></div></div>
     </form>
   </div>
 
@@ -141,9 +150,14 @@ export function mounted(view) {
     e.preventDefault();
     const o = Object.fromEntries(new FormData(fs));
     o.is_down = fs.is_down.checked; o.expected_back_at = toIso(o.expected_back_at);
+    o.planned_start = toIso(o.planned_start); o.planned_end = toIso(o.planned_end);
     if (o.is_down && !D.service.is_down && !await confirmBox('Take EIMC Terminal down?',
       'No terminal gets a licence while this is on. Every customer sees your message instead of the app.', { label: 'Take it down', danger: true })) return;
     act(fs.querySelector('[type=submit]'), () => api.do('serviceSave', o), o.is_down ? 'Service marked down' : 'Service is up').then(again, () => {});
+  });
+  $('#plan-clear', view).addEventListener('click', () => {
+    for (const n of ['planned_start', 'planned_end', 'planned_message']) fs[n].value = '';
+    fs.requestSubmit();
   });
 
   /* releases */

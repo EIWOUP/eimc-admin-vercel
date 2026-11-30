@@ -124,6 +124,26 @@ async function main() {
   r = await doA('serviceSave', { is_down: false });
   ok(r.status === 200 && !(await sql(`SELECT is_down FROM service_status`))[0].is_down, 'service back up');
 
+  // ---- planned maintenance (DB 15): announced in advance, takes nothing down
+  const inH = h => new Date(Date.now() + h * 36e5).toISOString();
+  r = await doA('serviceSave', { is_down: false, planned_start: inH(24) });
+  ok(r.status === 400, 'planned maintenance without an end refused');
+  r = await doA('serviceSave', { is_down: false, planned_start: inH(26), planned_end: inH(24), planned_message: 'x' });
+  ok(r.status === 400, 'planned maintenance ending before it starts refused');
+  r = await doA('serviceSave', { is_down: false, planned_start: inH(-3), planned_end: inH(-1), planned_message: 'x' });
+  ok(r.status === 400, 'planned maintenance already over refused');
+  r = await doA('serviceSave', { is_down: false, planned_start: inH(24), planned_end: inH(26) });
+  ok(r.status === 400, 'planned maintenance without a message refused');
+  r = await doA('serviceSave', { is_down: false, planned_start: inH(24), planned_end: inH(26), planned_message: 'Server upgrade' });
+  let svc = (await sql(`SELECT is_down, planned_message, planned_end > planned_start AS ordered FROM service_status`))[0];
+  ok(r.status === 200 && svc.planned_message === 'Server upgrade' && svc.ordered && !svc.is_down, 'planned maintenance saved, service still up');
+  ok((await sql(`SELECT code FROM app_access($1)`, [someone.user_id]))[0].code !== 'SERVICE_DOWN', 'planned maintenance does not lock anyone out');
+  r = await get('access');
+  ok(r.json.service.planned_message === 'Server upgrade' && r.json.service.planned_start, 'access view shows the planned window');
+  r = await doA('serviceSave', { is_down: false, planned_start: '', planned_end: '', planned_message: '' });
+  svc = (await sql(`SELECT planned_start, planned_end, planned_message FROM service_status`))[0];
+  ok(r.status === 200 && svc.planned_start === null && svc.planned_end === null && svc.planned_message === null, 'Clear planned removes the window');
+
   // ---- notices
   r = await doA('noticeSave', null, { title: 'Hello', body: 'World', level: 'warning', shown_on: 'terminal', plan_code: 'pro' });
   ok(r.status === 200, 'notice published');

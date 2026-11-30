@@ -422,8 +422,16 @@ const actions = {
     const down = bool(d.is_down);
     const reason = nul(d.reason, 120), message = nul(d.message, 1000), back = date(d.expected_back_at, 'Expected back');
     if (down && !reason && !message) throw new UserError('Say why the service is down: customers see this.');
-    await q(`UPDATE service_status SET is_down = $1, reason = $2, message = $3, expected_back_at = $4, updated_at = now()`, [down, reason, message, back]);
-    await audit(null, null, down ? 'admin.service.down' : 'admin.service.up', { reason });
+    // planned maintenance (DB 15): announced in advance, takes nothing down
+    const pStart = date(d.planned_start, 'Planned start'), pEnd = date(d.planned_end, 'Planned end'), pMsg = nul(d.planned_message, 1000);
+    if (!pStart !== !pEnd) throw new UserError('Planned maintenance needs both a start and an end (or neither).');
+    if (pStart && pEnd <= pStart) throw new UserError('Planned maintenance must end after it starts.');
+    if (pStart && new Date(pEnd) <= new Date()) throw new UserError('That planned maintenance has already ended. Pick a time in the future, or clear it.');
+    if (pStart && !pMsg) throw new UserError('Say what customers should expect during the planned maintenance.');
+    await q(`UPDATE service_status SET is_down = $1, reason = $2, message = $3, expected_back_at = $4,
+               planned_start = $5, planned_end = $6, planned_message = $7, updated_at = now()`,
+      [down, reason, message, back, pStart, pEnd, pStart ? pMsg : null]);
+    await audit(null, null, down ? 'admin.service.down' : 'admin.service.up', { reason, planned: pStart ? { start: pStart, end: pEnd } : null });
   },
 
   async releaseSave([rid, d = {}]) {
