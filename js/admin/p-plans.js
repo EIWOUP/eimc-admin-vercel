@@ -1,6 +1,6 @@
 'use strict';
 /* Plans & pricing: the plans table, its prices, devices and features. */
-import { $$, api, html, put, icon, num, inr, cap, toast, fail, act, modal } from './core.js';
+import { $$, api, html, put, icon, num, inr, cap, toast, fail, act, modal, confirmBox } from './core.js';
 
 let D;
 export async function render(root) {
@@ -22,7 +22,10 @@ export async function render(root) {
       <div class="fld"><label>Order</label><input name="sort_order" type="number" value="${p.sort_order}"></div>
       <div class="fld wide"><label>Description</label><input name="description" value="${p.description || ''}"></div>
     </div>
-    <div class="form-f"><label class="chk"><input type="checkbox" name="is_sellable" ${p.is_sellable ? 'checked' : ''}><span></span>On sale</label><div class="btns"><button class="btn btn-sm btn-gold" type="submit">Save</button></div></div>
+    <div class="form-f"><div class="btns" style="gap:16px">
+        <label class="chk" title="Shown on eimc.vercel.app and can be bought"><input type="checkbox" name="is_sellable" ${p.is_sellable ? 'checked' : ''}><span></span>On sale</label>
+        <label class="chk" title="Customers on this plan get live market data in the terminal (off = demo data only)"><input type="checkbox" name="live_data" ${p.live_data !== false ? 'checked' : ''}><span></span>Live data</label></div>
+      <div class="btns">${p.code === 'free' ? '' : html`<button class="btn btn-sm btn-danger" type="button" data-delplan="${p.code}" title="${p.history ? 'Has subscriptions or orders: can only be hidden' : 'Remove this plan'}">${icon('trash')}Remove</button>`}<button class="btn btn-sm btn-gold" type="submit">Save</button></div></div>
   </form>`)}</div>
   <div class="card flush lit mt20"><div class="card-h" style="padding:20px 22px 0"><h2>Feature matrix</h2><small>what each plan unlocks in the terminal</small></div>
     <div class="dt-w"><table class="tbl"><thead><tr><th>Feature</th>${D.plans.map(p => html`<th style="text-align:center">${p.name}</th>`)}</tr></thead><tbody>
@@ -33,8 +36,18 @@ export async function render(root) {
 export function mounted(view, ctx) {
   $$('form[data-plan]', view).forEach(f => f.addEventListener('submit', e => {
     e.preventDefault();
-    const o = Object.fromEntries(new FormData(f)); o.is_sellable = f.is_sellable.checked;
-    act(f.querySelector('[type=submit]'), () => api.do('planSave', f.dataset.plan, o), `${o.name} saved`).catch(() => {});
+    const o = Object.fromEntries(new FormData(f)); o.is_sellable = f.is_sellable.checked; o.live_data = f.live_data.checked;
+    act(f.querySelector('[type=submit]'), () => api.do('planSave', f.dataset.plan, o), `${o.name} saved · the website shows it within a minute`)
+      .then(() => window.dispatchEvent(new HashChangeEvent('hashchange'))).catch(() => {});
+  }));
+  $$('[data-delplan]', view).forEach(b => b.addEventListener('click', async () => {
+    const p = D.plans.find(x => x.code === b.dataset.delplan);
+    if (p.history) {
+      await modal({ title: `${p.name} cannot be removed`, text: `It has subscriptions, orders or checkouts on record, and invoices name it. Untick "On sale" and save to hide it from the website instead.` });
+      return;
+    }
+    if (!(await confirmBox(`Remove ${p.name}?`, `The plan, its feature switches and any notices aimed at it are deleted. Nobody has ever had this plan. This cannot be undone.`, { label: 'Remove plan', danger: true }))) return;
+    act(b, () => api.do('planDelete', p.code), `${p.name} removed`).then(() => window.dispatchEvent(new HashChangeEvent('hashchange'))).catch(() => {});
   }));
   $$('[data-pf]', view).forEach(c => c.addEventListener('change', async () => {
     const [p, ft] = c.dataset.pf.split('|');

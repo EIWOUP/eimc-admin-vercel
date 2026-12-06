@@ -270,7 +270,10 @@ async function plans() {
   const [list, features, links] = await Promise.all([
     many(`SELECT p.*, (SELECT count(*) FROM subscriptions s WHERE s.plan_code = p.code AND s.is_current)::int AS subscribers,
                  (SELECT count(*) FROM subscriptions s WHERE s.plan_code = p.code AND s.is_current AND eimc.access_until(s) IS NOT NULL)::int AS live,
-                 (SELECT coalesce(sum(total), 0) FROM orders o WHERE o.plan_code = p.code AND o.status = 'paid') AS revenue
+                 (SELECT coalesce(sum(total), 0) FROM orders o WHERE o.plan_code = p.code AND o.status = 'paid') AS revenue,
+                 ((SELECT count(*) FROM subscriptions s WHERE s.plan_code = p.code)
+                + (SELECT count(*) FROM orders o WHERE o.plan_code = p.code)
+                + (SELECT count(*) FROM checkouts k WHERE k.plan_code = p.code))::int AS history
             FROM plans p ORDER BY p.sort_order`),
     many(`SELECT * FROM features ORDER BY code`),
     many(`SELECT * FROM plan_features`),

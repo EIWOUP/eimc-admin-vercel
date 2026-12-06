@@ -719,10 +719,32 @@ const actions = {
     if (!(pm >= 0) || (lp != null && !(lp >= 0))) throw new UserError('Prices must be numbers, 0 or more.');
     if (lp != null && lp > 0 && lp <= pm) throw new UserError('The regular price must be higher than the price charged, or left blank.');
     if (!(dev >= 1 && dev <= 50)) throw new UserError('Devices must be 1 to 50.');
-    const r = await q(`UPDATE plans SET name = $2, description = $3, price_monthly = $4, list_price = $5, max_devices = $6, is_sellable = $7, sort_order = $8 WHERE code = $1`,
-      [str(code, 20), name, str(d.description, 200), pm, lp || null, dev, bool(d.is_sellable), Math.round(+d.sort_order || 0)]);
+    const live = d.live_data === undefined ? null : bool(d.live_data);   // null: an older page that has no Live data box
+    const r = await q(`UPDATE plans SET name = $2, description = $3, price_monthly = $4, list_price = $5, max_devices = $6, is_sellable = $7, sort_order = $8,
+                              live_data = coalesce($9, live_data) WHERE code = $1`,
+      [str(code, 20), name, str(d.description, 200), pm, lp || null, dev, bool(d.is_sellable), Math.round(+d.sort_order || 0), live]);
     if (!r.rowCount) throw new UserError('Unknown plan.');
-    await audit(null, null, 'admin.plan.updated', { code, price_monthly: pm, list_price: lp || null });
+    await audit(null, null, 'admin.plan.updated', { code, price_monthly: pm, list_price: lp || null, on_sale: bool(d.is_sellable), live_data: live });
+  },
+  // Remove a plan nobody has ever had. A plan with subscriptions, orders or checkouts is part of
+  // the books (invoices name it), so it can only be hidden; Free is what an ended plan falls back to.
+  async planDelete([code]) {
+    const c0 = str(code, 20);
+    if (c0 === 'free') throw new UserError('Free cannot be removed: customers fall back to it when a plan ends. Hide it instead.');
+    const p = await one(`SELECT code, name,
+        (SELECT count(*) FROM subscriptions WHERE plan_code = $1)::int AS subs,
+        (SELECT count(*) FROM orders WHERE plan_code = $1)::int AS orders,
+        (SELECT count(*) FROM checkouts WHERE plan_code = $1)::int AS checkouts
+      FROM plans WHERE code = $1`, [c0]);
+    if (!p) throw new UserError('Unknown plan.');
+    if (p.subs || p.orders || p.checkouts) {
+      throw new UserError(`${p.name} has ${[p.subs && `${p.subs} subscription${p.subs === 1 ? '' : 's'}`, p.orders && `${p.orders} order${p.orders === 1 ? '' : 's'}`, p.checkouts && `${p.checkouts} checkout${p.checkouts === 1 ? '' : 's'}`].filter(Boolean).join(', ')} on record, so it cannot be removed. Untick "On sale" to hide it from the website instead.`);
+    }
+    await tx(async c => {
+      await c.query(`DELETE FROM gateway_plans WHERE plan_code = $1`, [c0]);      // Razorpay's copy of its price
+      await c.query(`DELETE FROM plans WHERE code = $1`, [c0]);                   // its features and plan notices go with it
+    });
+    await audit(null, null, 'admin.plan.deleted', { code: c0, name: p.name });
   },
   async planCreate([d = {}]) {
     const code = str(d.code, 20).toLowerCase();
