@@ -921,16 +921,14 @@ const actions = {
     const name = str(d.name, 40);
     if (!name) throw new UserError('The plan needs a name.');
     const pm = Number(d.price_monthly), dev = Math.round(+d.max_devices);
-    const lp = d.list_price === '' || d.list_price == null ? null : Number(d.list_price);
-    if (!(pm >= 0) || (lp != null && !(lp >= 0))) throw new UserError('Prices must be numbers, 0 or more.');
-    if (lp != null && lp > 0 && lp <= pm) throw new UserError('The regular price must be higher than the price charged, or left blank.');
+    if (!(pm >= 0)) throw new UserError('The price must be a number, 0 or more.');   // one price per plan; discounts are coupons
     if (!(dev >= 1 && dev <= 50)) throw new UserError('Devices must be 1 to 50.');
     const live = d.live_data === undefined ? null : bool(d.live_data);   // null: an older page that has no Live data box
-    const r = await q(`UPDATE plans SET name = $2, description = $3, price_monthly = $4, list_price = $5, max_devices = $6, is_sellable = $7, sort_order = $8,
-                              live_data = coalesce($9, live_data) WHERE code = $1`,
-      [str(code, 20), name, str(d.description, 200), pm, lp || null, dev, bool(d.is_sellable), Math.round(+d.sort_order || 0), live]);
+    const r = await q(`UPDATE plans SET name = $2, description = $3, price_monthly = $4, max_devices = $5, is_sellable = $6, sort_order = $7,
+                              live_data = coalesce($8, live_data) WHERE code = $1`,
+      [str(code, 20), name, str(d.description, 200), pm, dev, bool(d.is_sellable), Math.round(+d.sort_order || 0), live]);
     if (!r.rowCount) throw new UserError('Unknown plan.');
-    await audit(null, null, 'admin.plan.updated', { code, price_monthly: pm, list_price: lp || null, on_sale: bool(d.is_sellable), live_data: live });
+    await audit(null, null, 'admin.plan.updated', { code, price_monthly: pm, on_sale: bool(d.is_sellable), live_data: live });
   },
   // Remove a plan nobody has ever had. A plan with subscriptions, orders or checkouts is part of
   // the books (invoices name it), so it can only be hidden; Free is what an ended plan falls back to.
@@ -955,9 +953,9 @@ const actions = {
   async planCreate([d = {}]) {
     const code = str(d.code, 20).toLowerCase();
     if (!/^[a-z][a-z0-9_]{1,19}$/.test(code)) throw new UserError('Code: lowercase letters, digits, underscore.');
-    await q(`INSERT INTO plans (code, name, description, price_monthly, list_price, max_devices, is_sellable, sort_order)
-             VALUES ($1, $2, $3, $4, $5, $6, false, (SELECT coalesce(max(sort_order), 0) + 1 FROM plans))`,
-      [code, str(d.name, 40) || code, str(d.description, 200), Math.max(0, +d.price_monthly || 0), +d.list_price > 0 ? +d.list_price : null, Math.max(1, +d.max_devices || 1)])
+    await q(`INSERT INTO plans (code, name, description, price_monthly, max_devices, is_sellable, sort_order)
+             VALUES ($1, $2, $3, $4, $5, false, (SELECT coalesce(max(sort_order), 0) + 1 FROM plans))`,
+      [code, str(d.name, 40) || code, str(d.description, 200), Math.max(0, +d.price_monthly || 0), Math.max(1, +d.max_devices || 1)])
       .catch(e => { if (e.code === '23505') throw new UserError('A plan with that code already exists.'); throw e; });
     await audit(null, null, 'admin.plan.created', { code });
   },
