@@ -114,6 +114,7 @@ function pane(v) {
   countUp(p); lights(p);
 }
 
+const CP_PILL = { redeemed: ['ok', 'Paid'], refunded: ['warn', 'Refunded'], reserved: ['info', 'At checkout'], released: ['mute', 'Dropped'] };
 const tblCard = (title, extra, head, rows, empty = 'Nothing yet') => html`<div class="card flush lit"><div class="card-h" style="padding:20px 22px 0">${title}${extra ? html`<div class="r">${extra}</div>` : ''}</div>
   <div class="dt-w"><table class="tbl"><thead><tr>${head.map(h => html`<th class="${h.startsWith('>') ? 'r' : ''}">${h.replace(/^>/, '')}</th>`)}</tr></thead>
   <tbody>${rows.length ? rows : html`<tr><td colspan="${head.length}"><div class="empty-s">${empty}</div></td></tr>`}</tbody></table></div></div>`;
@@ -275,6 +276,14 @@ const PANES = {
         <td class="r mono">${inr(o.total, true)}<small>GST ${inr(o.gst_amount, true)}</small></td><td>${o.paid_with || '—'}</td><td class="mono">${o.invoice_no || '—'}</td>
         <td><select class="mini-sel" data-ost="${o.id}" style="height:30px;border-radius:8px;border:1px solid var(--line);background:transparent;color:var(--bone);padding:0 8px">${st.map(s => html`<option value="${s}" ${s === o.status ? 'selected' : ''}>${cap(s)}</option>`)}</select></td>
         <td class="r"><button type="button" class="btn btn-sm btn-quiet" data-oedit="${o.id}" title="Edit order">${icon('edit')}</button></td></tr>`), 'No orders')}
+    ${tblCard(html`<h2>Coupons</h2><small>every use: at checkout, paid, dropped or refunded</small>`, '', ['When', 'Coupon', '>Saved', '>Paid', 'Order', 'Use'],
+      (D.coupons || []).map(r => html`<tr class="go" data-href="#/coupons/${r.coupon_id}" style="cursor:pointer"><td class="nw">${dtime(r.redeemed_at || r.reserved_at)}</td>
+        <td class="mono">${r.code}<small>${r.name} · ${r.source}${r.mode === 'test' ? ' · test' : ''}</small></td><td class="r mono">${inr(r.discount, true)}</td>
+        <td class="r mono">${r.final_paise ? inr(r.final_paise / 100, true) : '—'}</td><td class="mono">${r.order_no || '—'}</td>
+        <td><span class="st-pill ${CP_PILL[r.status][0]}">${CP_PILL[r.status][1]}</span></td></tr>`),
+      'No coupon used')}
+    ${(D.couponTries || []).length ? tblCard(html`<h2>Coupon codes typed</h2><small>last 50, valid or not</small>`, '', ['When', 'Typed', 'Result', 'IP'],
+      D.couponTries.map(a => html`<tr><td class="nw">${dtime(a.at)}</td><td class="mono">${a.code_entered}</td><td><span class="st-pill ${a.result === 'OK' ? 'ok' : a.result === 'RATE_LIMIT' ? 'bad' : 'mute'}">${a.result === 'OK' ? 'Worked' : a.result.toLowerCase().split('_').join(' ')}</span></td><td class="mono">${a.ip || '—'}</td></tr>`)) : ''}
     ${tblCard(html`<h2>Payment methods</h2><small>only brand, last 4 and expiry are stored</small>`, html`<button type="button" class="btn btn-sm" data-pmedit="">${icon('plus')}Add method</button>`, ['Method', 'Details', 'Bank', 'Added', 'State', ''],
       D.methods.map(m => html`<tr style="${m.status === 'removed' ? 'opacity:.5' : ''}"><td><b style="color:var(--bone)">${m.method_type === 'card' ? cap(m.card_brand) : m.method_type === 'upi' ? 'UPI Autopay' : 'Net banking'}</b>${m.is_default ? html` <span class="st-pill gold">Default</span>` : ''}</td>
         <td class="mono">${m.method_type === 'card' ? `•••• ${m.card_last4} · ${String(m.card_exp_month).padStart(2, '0')}/${m.card_exp_year}` : m.upi_vpa_masked || m.bank_name || '—'}</td>
@@ -399,6 +408,7 @@ const WIRE = {
     $$('[data-pm]', p).forEach(b => b.addEventListener('click', () => act(b, () => api.do('paymentMethod', b.dataset.pm, b.dataset.w), 'Payment method updated').then(reload, () => {})));
     $$('[data-pmedit]', p).forEach(b => b.addEventListener('click', () => editMethod(D.methods.find(m => String(m.id) === b.dataset.pmedit))));
     $$('[data-oedit]', p).forEach(b => b.addEventListener('click', () => editOrder(D.orders.find(o => String(o.id) === b.dataset.oedit))));
+    $$('tr[data-href]', p).forEach(tr => tr.addEventListener('click', () => CTX.nav(tr.dataset.href)));
     $('[data-order]', p)?.addEventListener('click', async () => {
       const r = await modal({ title: 'Manual order', wide: true, text: 'For an offline payment, a comp or a correction. A paid order gets a GST invoice and counts in revenue.',
         body: html`<div class="form-g">
@@ -407,7 +417,7 @@ const WIRE = {
           <div class="fld"><label>Cycle</label><select name="billing_cycle"><option value="">—</option><option>monthly</option></select></div>
           <div class="fld"><label>Amount before GST (₹)</label><input name="amount" type="number" min="0" step="0.01" value="${D.sub?.price ?? 0}" required></div>
           <div class="fld"><label>Discount (₹)</label><input name="discount" type="number" min="0" step="0.01" value="0"></div>
-          <div class="fld"><label>Coupon</label><input name="coupon_code"></div>
+          <div class="fld"><label>Coupon code (its discount is filled in when Discount is 0)</label><input name="coupon_code" style="text-transform:uppercase"></div>
           <div class="fld"><label>Status</label><select name="status"><option value="paid">Paid</option><option value="created">Created (unpaid)</option><option value="failed">Failed</option></select></div></div>`,
         actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Create order', submit: true, cls: 'btn-gold' }],
         submit: f => api.do('createOrder', uid, f) });

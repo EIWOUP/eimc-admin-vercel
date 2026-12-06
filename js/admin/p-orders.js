@@ -46,13 +46,13 @@ export function mounted(view, ctx) {
     rows: orders,
     placeholder: 'Search order, invoice, customer, coupon…',
     search: o => [o.order_no, o.invoice_no, o.full_name, o.client_id, o.coupon_code, o.description].join(' '),
-    chips: [{ key: 'all', label: 'All' }, ...STATUS.map(s => ({ key: s, label: cap(s), test: o => o.status === s }))],
+    chips: [{ key: 'all', label: 'All' }, ...STATUS.map(s => ({ key: s, label: cap(s), test: o => o.status === s })), { key: 'coupon', label: 'Used a coupon', test: o => !!o.coupon_code }],
     sort: { col: 1, dir: 'desc' },
     columns: [
       { label: 'Order', sort: o => o.order_no, cls: 'mono', render: o => html`${o.order_no}<small>${o.invoice_no || 'no invoice'}</small>` },
       { label: 'Date', sort: o => +new Date(o.created_at), cls: 'nw', render: o => date(o.created_at) },
       { label: 'Customer', sort: o => o.full_name, render: o => html`<div class="who">${avatar(o.full_name, 'sm')}<div><b>${o.full_name}</b><small>${o.client_id}</small></div></div>` },
-      { label: 'Item', render: o => html`${o.description || cap(o.plan_code)}<small>${[o.billing_cycle, o.coupon_code, o.failure_reason].filter(Boolean).join(' · ')}</small>` },
+      { label: 'Item', render: o => html`${o.description || cap(o.plan_code)}<small>${[o.billing_cycle, o.failure_reason].filter(Boolean).join(' · ')}${o.coupon_code ? html`${o.billing_cycle || o.failure_reason ? ' · ' : ''}${o.coupon_id ? html`<a href="#/coupons/${o.coupon_id}" data-cp>coupon ${o.coupon_code}</a>` : `coupon ${o.coupon_code}`}` : ''}</small>` },
       { label: 'Total', r: true, cls: 'mono', sort: o => o.total, render: o => html`${inr(o.total, true)}<small>${o.discount ? `−${inr(o.discount)} · ` : ''}GST ${inr(o.gst_amount, true)}</small>` },
       { label: 'Paid with', render: o => o.paid_with || '—' },
       { label: 'Status', sort: o => o.status, render: o => orderPill(o.status) },
@@ -69,6 +69,7 @@ export function mounted(view, ctx) {
         b.classList.remove('busy');
       };
       tb.querySelectorAll('[data-refund]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); go(b, b.dataset.refund, 'refunded', 'Mark refunded'); }));
+      tb.querySelectorAll('[data-cp]').forEach(a => a.addEventListener('click', e => e.stopPropagation()));
       tb.querySelectorAll('[data-markpaid]').forEach(b => b.addEventListener('click', e => { e.stopPropagation(); go(b, b.dataset.markpaid, 'paid', 'Mark paid'); }));
     },
   });

@@ -43,6 +43,100 @@ async function planPrice(c, code, cycle) {
   return { price: cycle === 'trial' ? 0 : p.price_monthly, devices: p.max_devices };
 }
 
+
+/* ═══════════════════════════════════════════════════════ coupons (rules: DB 16_coupons.sql) */
+const COUPON_RE = /^[A-Z0-9][A-Z0-9_-]{2,31}$/;
+const couponCode = v => { const c = String(v ?? '').replace(/\s+/g, '').toUpperCase(); if (!COUPON_RE.test(c)) throw new UserError('A code is 3 to 32 letters, digits, - or _, starting with a letter or digit.'); return c; };
+const money = (v, label) => { const n = Number(v); if (!isFinite(n) || n < 0) throw new UserError(`${label} is not a valid amount.`); return Math.round(n * 100) / 100; };
+const wholeOrNull = (v, label, min = 1, max = 1e6) => {
+  if (v == null || v === '') return null;
+  const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) throw new UserError(`${label} must be a whole number from ${min} to ${max}.`); return n;
+};
+const couponDiscount = (c, price) => {
+  let d = c.kind === 'percent' ? Math.round(price * c.value) / 100 : c.value;
+  if (c.max_discount != null) d = Math.min(d, c.max_discount);
+  return Math.min(d, price);
+};
+/* the fields of a coupon from the form, checked; partial = only what was sent (edit) */
+async function couponFields(c, d) {
+  const o = {};
+  o.name = str(d.name, 60); if (!o.name) throw new UserError('Give the coupon a name customers will read, like "Diwali offer".');
+  o.note = nul(d.note, 500);
+  o.campaign = nul(d.campaign, 40);
+  if (o.campaign && !/^[\w .-]+$/.test(o.campaign)) throw new UserError('A campaign tag uses letters, digits, spaces, - _ or . only.');
+  o.kind = pick(d.kind, ['percent', 'amount'], 'discount type');
+  o.value = money(d.value, 'The discount');
+  if (!(o.value > 0)) throw new UserError('The discount must be more than 0.');
+  if (o.kind === 'percent' && o.value >= 100) throw new UserError('A percent discount must be below 100 (every purchase keeps at least ₹1 to pay).');
+  o.max_discount = o.kind === 'percent' && d.max_discount !== '' && d.max_discount != null ? money(d.max_discount, 'The cap') || null : null;
+  const plans = (await c.query(`SELECT code, name, price_monthly FROM plans WHERE price_monthly > 0`)).rows;
+  const wanted = Array.isArray(d.plan_codes) ? d.plan_codes.filter(Boolean) : d.plan_codes ? String(d.plan_codes).split(',').map(x => x.trim()).filter(Boolean) : [];
+  for (const w of wanted) if (!plans.some(p => p.code === w)) throw new UserError(`Unknown paid plan: ${w}.`);
+  o.plan_codes = wanted.length ? wanted : null;
+  o.starts_at = date(d.starts_at, 'Start') || new Date().toISOString();
+  o.ends_at = date(d.ends_at, 'End');
+  if (!o.ends_at) throw new UserError('Every coupon needs an end date and time.');
+  if (new Date(o.ends_at) <= new Date(o.starts_at)) throw new UserError('The end must be after the start.');
+  o.max_redemptions = wholeOrNull(d.max_redemptions, 'Total uses');
+  o.max_per_user = wholeOrNull(d.max_per_user, 'Uses per customer', 1, 100) || 1;
+  o.new_customers_only = bool(d.new_customers_only);
+  o.active = d.active == null ? true : bool(d.active);
+  // at least Rs 1 must remain on every plan it applies to
+  for (const p of plans.filter(p => !o.plan_codes || o.plan_codes.includes(p.code))) {
+    const left = Math.round((p.price_monthly - couponDiscount(o, p.price_monthly)) * 100) / 100;
+    if (left < 1) throw new UserError(`On ${p.name} (₹${p.price_monthly}) this leaves ₹${left} to pay. At least ₹1 must remain: lower the discount.`);
+  }
+  return o;
+}
+/* allowed customers from "EIMC12345678, someone@example.com" (empty = everyone) */
+async function couponAllowList(c, cid, raw) {
+  if (raw == null) return;
+  const items = (Array.isArray(raw) ? raw : String(raw).split(/[\s,;]+/)).map(x => String(x).trim()).filter(Boolean);
+  const ids = [];
+  for (const it of items) {
+    const u = (await c.query(`SELECT id FROM users WHERE upper(client_id) = upper($1) OR lower(email) = lower($1) LIMIT 1`, [it])).rows[0];
+    if (!u) throw new UserError(`No customer with client ID or email "${it}".`);
+    ids.push(u.id);
+  }
+  await c.query(`DELETE FROM coupon_users WHERE coupon_id = $1`, [cid]);
+  if (ids.length) await c.query(`INSERT INTO coupon_users (coupon_id, user_id) SELECT $1, unnest($2::bigint[]) ON CONFLICT DO NOTHING`, [cid, ids]);
+}
+const couponUsed = async (c, cid) => (await c.query(`SELECT count(*)::int AS n FROM coupon_redemptions WHERE coupon_id = $1 AND status IN ('redeemed', 'refunded')`, [cid])).rows[0].n;
+const me = () => current()?.admin?.accountId || null;
+async function insertCoupon(c, code, o) {
+  try {
+    return (await c.query(
+      `INSERT INTO coupons (code, name, note, campaign, kind, value, max_discount, plan_codes, starts_at, ends_at, max_redemptions, max_per_user,
+                            new_customers_only, active, created_by, updated_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $15) RETURNING id, code`,
+      [code, o.name, o.note, o.campaign, o.kind, o.value, o.max_discount, o.plan_codes, o.starts_at, o.ends_at, o.max_redemptions, o.max_per_user,
+       o.new_customers_only, o.active, me()])).rows[0];
+  } catch (e) { if (e.code === '23505') throw new UserError(`The code ${code} is already taken.`); throw e; }
+}
+/* an order typed by hand with a coupon code: link it, and record the use (once per order) */
+async function linkOrderCoupon(c, orderId) {
+  const o = (await c.query(`SELECT o.*, k.id AS kid FROM orders o LEFT JOIN coupons k ON upper(k.code) = upper(o.coupon_code) WHERE o.id = $1`, [orderId])).rows[0];
+  if (!o) return;
+  await c.query(`UPDATE orders SET coupon_id = $2, coupon_code = CASE WHEN $2::bigint IS NULL THEN coupon_code ELSE upper(coupon_code) END WHERE id = $1`, [orderId, o.kid]);
+  const has = (await c.query(`SELECT id, source FROM coupon_redemptions WHERE order_id = $1`, [orderId])).rows[0];
+  const status = o.status === 'paid' ? 'redeemed' : o.status === 'refunded' ? 'refunded' : null;
+  if (has && has.source !== 'manual') {                   // a checkout use: only follow the order's status
+    if (status) await c.query(`UPDATE coupon_redemptions SET status = $2, refunded_at = CASE WHEN $2 = 'refunded' THEN coalesce(refunded_at, now()) ELSE NULL END WHERE id = $1`, [has.id, status]);
+    return;
+  }
+  if (!o.kid || !status) { if (has) await c.query(`DELETE FROM coupon_redemptions WHERE id = $1`, [has.id]); return; }
+  const vals = [o.kid, o.coupon_code.toUpperCase(), o.user_id, o.subscription_id, orderId, status, o.amount, o.discount, Math.round((o.amount - o.discount) * 100) / 100, Math.round(o.total * 100)];
+  if (has) {
+    await c.query(`UPDATE coupon_redemptions SET coupon_id = $2, code = $3, user_id = $4, subscription_id = $5, order_id = $6, status = $7, list_price = $8,
+                     discount = $9, final_price = $10, final_paise = $11, refunded_at = CASE WHEN $7 = 'refunded' THEN coalesce(refunded_at, now()) ELSE NULL END
+                   WHERE id = $1`, [has.id, ...vals]);
+  } else {
+    await c.query(`INSERT INTO coupon_redemptions (coupon_id, code, user_id, subscription_id, order_id, source, mode, status, list_price, discount,
+                                                   final_price, final_paise, reserved_at, redeemed_at, refunded_at)
+                   VALUES ($1, $2, $3, $4, $5, 'manual', 'live', $6, $7, $8, $9, $10, now(), now(), CASE WHEN $6 = 'refunded' THEN now() END)`, vals);
+  }
+}
+
 /* ═══════════════════════════════════════════════════════ users */
 const actions = {
   async updateUser([uid, d = {}]) {
@@ -586,6 +680,108 @@ const actions = {
     });
   },
 
+
+  /* ═══════════════════════════════════════════════════════ coupons */
+  async couponCreate([d = {}]) {
+    const code = couponCode(d.code);
+    return tx(async c => {
+      const o = await couponFields(c, d);
+      const k = await insertCoupon(c, code, o);
+      await couponAllowList(c, k.id, d.allowed);
+      await audit(c, null, 'admin.coupon.created', { code, kind: o.kind, value: o.value, ends_at: o.ends_at });
+      return { id: String(k.id), code: k.code };
+    });
+  },
+  async couponSave([cid, d = {}]) {
+    cid = id(cid);
+    return tx(async c => {
+      const was = (await c.query(`SELECT * FROM coupons WHERE id = $1 FOR UPDATE`, [cid])).rows[0];
+      if (!was) throw new UserError('That coupon was not found.');
+      const o = await couponFields(c, d);
+      const code = d.code == null ? was.code : couponCode(d.code);
+      // once customers have used it, what it gives is fixed: make a copy to offer something else
+      if (await couponUsed(c, cid)) {
+        const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+        if (code !== was.code || o.kind !== was.kind || o.value !== Number(was.value) || !same(o.max_discount, was.max_discount == null ? null : Number(was.max_discount))
+            || !same(o.plan_codes, was.plan_codes)) {
+          throw new UserError('Customers have used this coupon, so its code, type, discount and plans are fixed. Duplicate it to offer a different discount.');
+        }
+      }
+      await c.query(`UPDATE coupons SET code = $2, name = $3, note = $4, campaign = $5, kind = $6, value = $7, max_discount = $8, plan_codes = $9,
+                       starts_at = $10, ends_at = $11, max_redemptions = $12, max_per_user = $13, new_customers_only = $14, active = $15, updated_by = $16
+                     WHERE id = $1`,
+        [cid, code, o.name, o.note, o.campaign, o.kind, o.value, o.max_discount, o.plan_codes, o.starts_at, o.ends_at, o.max_redemptions,
+         o.max_per_user, o.new_customers_only, o.active, me()])
+        .catch(e => { if (e.code === '23505') throw new UserError(`The code ${code} is already taken.`); throw e; });
+      await couponAllowList(c, cid, d.allowed);
+      await audit(c, null, 'admin.coupon.updated', { code, kind: o.kind, value: o.value, ends_at: o.ends_at, active: o.active });
+      return { id: cid, code };
+    });
+  },
+  async couponToggle([cid, on]) {
+    cid = id(cid);
+    const r = await q(`UPDATE coupons SET active = $2, updated_by = $3 WHERE id = $1 RETURNING code`, [cid, bool(on), me()]);
+    if (!r.rowCount) throw new UserError('That coupon was not found.');
+    await audit(null, null, `admin.coupon.${bool(on) ? 'enabled' : 'disabled'}`, { code: r.rows[0].code });
+  },
+  async couponArchive([cid, archived = true]) {
+    cid = id(cid);
+    const r = await q(`UPDATE coupons SET archived_at = CASE WHEN $2 THEN coalesce(archived_at, now()) END, updated_by = $3 WHERE id = $1 RETURNING code`,
+      [cid, bool(archived), me()]);
+    if (!r.rowCount) throw new UserError('That coupon was not found.');
+    await audit(null, null, `admin.coupon.${bool(archived) ? 'archived' : 'restored'}`, { code: r.rows[0].code });
+  },
+  async couponDelete([cid]) {
+    cid = id(cid);
+    await tx(async c => {
+      const k = (await c.query(`SELECT code FROM coupons WHERE id = $1 FOR UPDATE`, [cid])).rows[0];
+      if (!k) throw new UserError('That coupon was not found.');
+      if (await couponUsed(c, cid)) throw new UserError('Customers have used this coupon, so it stays on record. Archive it instead.');
+      const held = (await c.query(`SELECT count(*)::int AS n FROM coupon_redemptions WHERE coupon_id = $1 AND status = 'reserved' AND expires_at > now()`, [cid])).rows[0].n;
+      if (held) throw new UserError('A customer has a checkout open with this coupon right now. Switch it off, then delete it in an hour.');
+      await c.query(`UPDATE checkouts SET redemption_id = NULL WHERE redemption_id IN (SELECT id FROM coupon_redemptions WHERE coupon_id = $1)`, [cid]);
+      await c.query(`DELETE FROM coupon_redemptions WHERE coupon_id = $1`, [cid]);
+      await c.query(`DELETE FROM coupons WHERE id = $1`, [cid]);
+      await audit(c, null, 'admin.coupon.deleted', { code: k.code });
+    });
+  },
+  async couponDuplicate([cid, newCode]) {
+    cid = id(cid);
+    const code = couponCode(newCode);
+    return tx(async c => {
+      const k = (await c.query(`SELECT * FROM coupons WHERE id = $1`, [cid])).rows[0];
+      if (!k) throw new UserError('That coupon was not found.');
+      const ends = new Date(k.ends_at) > new Date() ? k.ends_at : new Date(Date.now() + 30 * 864e5).toISOString();
+      const n = await insertCoupon(c, code, { ...k, value: Number(k.value), max_discount: k.max_discount == null ? null : Number(k.max_discount),
+        starts_at: new Date().toISOString(), ends_at: ends, active: false });
+      await c.query(`INSERT INTO coupon_users (coupon_id, user_id) SELECT $1, user_id FROM coupon_users WHERE coupon_id = $2`, [n.id, cid]);
+      await audit(c, null, 'admin.coupon.created', { code, copy_of: k.code });
+      return { id: String(n.id), code };
+    });
+  },
+  /* many single-use codes at once (PREFIX-XXXXXX), each its own coupon, tagged with one campaign */
+  async couponGenerate([d = {}]) {
+    const count = wholeOrNull(d.count, 'How many', 1, 500);
+    if (!count) throw new UserError('Say how many codes to make (1 to 500).');
+    const prefix = String(d.prefix ?? '').replace(/\s+/g, '').toUpperCase();
+    if (!/^[A-Z0-9]{2,12}$/.test(prefix)) throw new UserError('The prefix is 2 to 12 letters or digits.');
+    if (!str(d.campaign, 40)) throw new UserError('Give the batch a campaign tag, so its codes can be found and compared together.');
+    const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';     // no 0/O or 1/I: easy to read out
+    return tx(async c => {
+      const o = await couponFields(c, { ...d, max_redemptions: 1, max_per_user: 1 });
+      const codes = [];
+      while (codes.length < count) {
+        const tail = Array.from(crypto.randomBytes(6), b => ALPHA[b % ALPHA.length]).join('');
+        const code = `${prefix}-${tail}`;
+        if ((await c.query(`SELECT 1 FROM coupons WHERE upper(code) = $1`, [code])).rowCount || codes.includes(code)) continue;
+        await insertCoupon(c, code, o);
+        codes.push(code);
+      }
+      await audit(c, null, 'admin.coupon.generated', { count, prefix, campaign: o.campaign, kind: o.kind, value: o.value });
+      return { count, codes, campaign: o.campaign };
+    });
+  },
+
   /* ═══════════════════════════════════════════════════════ orders */
   async orderStatus([oid, status]) {
     oid = id(oid);
@@ -598,6 +794,7 @@ const actions = {
       if (status === 'refunded') await c.query(`UPDATE invoices SET status = 'refunded' WHERE order_id = $1`, [oid]);
       if (status === 'paid') await c.query(`UPDATE invoices SET status = 'paid' WHERE order_id = $1`, [oid]);
       if (status === 'cancelled') await c.query(`UPDATE invoices SET status = 'void' WHERE order_id = $1`, [oid]);
+      await linkOrderCoupon(c, oid);
       await audit(c, o.user_id, `admin.order.${status}`, { order: o.order_no, total: o.total });
     });
   },
@@ -622,6 +819,7 @@ const actions = {
                        invoice_no = CASE WHEN $6 = '' THEN invoice_no ELSE $6 END WHERE order_id = $1`,
         [oid, o.amount - o.discount, o.gst_amount, o.total, o.created_at, inv])
         .catch(e => { if (e.code === '23505') throw new UserError('Another order already uses that invoice number.'); throw e; });
+      await linkOrderCoupon(c, oid);
       await audit(c, o.user_id, 'admin.order.edited', { order: o.order_no, total: o.total });
       return o;
     });
@@ -630,7 +828,8 @@ const actions = {
   /* a manual order: offline payment, a comp, a correction. Paid ones get an invoice. */
   async createOrder([uid, d = {}]) {
     uid = id(uid);
-    const amount = Math.max(0, Number(d.amount)), discount = Math.max(0, Number(d.discount || 0));
+    const amount = Math.max(0, Number(d.amount));
+    let discount = Math.max(0, Number(d.discount || 0));
     if (!isFinite(amount)) throw new UserError('Amount is not a number.');
     if (discount > amount) throw new UserError('Discount is larger than the amount.');
     const status = pick(d.status || 'paid', ORDER_STATUS, 'order status');
@@ -638,6 +837,12 @@ const actions = {
     return tx(async c => {
       const u = (await c.query(`SELECT u.full_name, p.billing_name, p.gstin FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.id = $1`, [uid])).rows[0];
       if (!u) throw new UserError('That user does not exist.');
+      // a known coupon code with no discount typed: take its discount (the first month of a WhatsApp sale)
+      const k = d.coupon_code ? (await c.query(`SELECT * FROM coupons WHERE upper(code) = upper($1)`, [str(d.coupon_code, 40).replace(/\s+/g, '')])).rows[0] : null;
+      if (k && !discount && amount > 0) {
+        discount = Math.round(Math.min(couponDiscount({ kind: k.kind, value: Number(k.value), max_discount: k.max_discount == null ? null : Number(k.max_discount) }, amount), amount - 1) * 100) / 100;
+        if (discount < 0) discount = 0;
+      }
       const o = (await c.query(`INSERT INTO orders (user_id, subscription_id, plan_code, billing_cycle, description, amount, discount, coupon_code, status, provider_order_id)
                                 VALUES ($1, (SELECT id FROM subscriptions WHERE user_id = $1 AND is_current), $2, $3, $4, $5, $6, $7, $8, $9)
                                 RETURNING id, order_no, gst_amount, total`,
@@ -650,7 +855,8 @@ const actions = {
                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'paid')`,
           [no, o.id, uid, u.billing_name || u.full_name, u.gstin, amount - discount, o.gst_amount, o.total]);
       }
-      await audit(c, uid, 'admin.order.created', { order: o.order_no, total: o.total, status });
+      await linkOrderCoupon(c, o.id);
+      await audit(c, uid, 'admin.order.created', { order: o.order_no, total: o.total, status, ...(k ? { coupon: k.code, discount } : {}) });
       return o;
     });
   },
@@ -949,6 +1155,7 @@ const SNAP = {
   policySave: single('app_policy'), relaySwitch: single('app_policy'), relayDeep: single('app_policy'),
   serviceSave: single('service_status'), houseToken: single('house_broker'), houseTokenClear: single('house_broker'),
   adminStatus: row('admin_accounts'),
+  couponSave: row('coupons'), couponToggle: row('coupons'), couponArchive: row('coupons'), couponDelete: row('coupons'),
 };
 /* the current subscription: the same before and after even when the action replaces the row */
 const SUB = a => (/^\d{1,18}$/.test(String(a[0] ?? '')) ? [`SELECT to_jsonb(t) - 'id' - 'created_at' AS r FROM eimc.subscriptions t WHERE user_id = $1 AND is_current LIMIT 1`, [String(a[0])]] : null);
@@ -964,6 +1171,9 @@ const LABEL = {
   relayKick: () => 'relay connections', relayRestart: () => 'relay data link', relayAlertAck: a => `relay alert ${a[0]}`,
   adminSessionEnd: a => `admin session ${a[0]}`, adminSignOutAll: a => `admin account ${a[0]}`, adminStatus: a => `admin account ${a[0]}`,
   adminPassword: () => 'own admin password',
+  couponCreate: a => `coupon ${a[0]?.code ? String(a[0].code).toUpperCase() : 'new'}`, couponSave: a => `coupon ${a[0]}`, couponToggle: a => `coupon ${a[0]}`,
+  couponArchive: a => `coupon ${a[0]}`, couponDelete: a => `coupon ${a[0]}`, couponDuplicate: a => `coupon ${a[0]}`,
+  couponGenerate: a => `coupon batch ${a[0]?.campaign || ''}`.trim(),
 };
 /* admin-account actions name the operator they touched, not just a row number */
 async function adminLabel(action, args) {

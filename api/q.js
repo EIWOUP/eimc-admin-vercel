@@ -1,6 +1,7 @@
 /* GET /api/q?v=<view>[&id=..]   - every read the admin makes.
    Views: overview, users, user, subs, orders, activity, tickets, ticket, ideas, plans,
-          messages, tables, table, search, pulse, access, cutoff, market, relay, relayHistory, abuse, adminActivity
+          messages, tables, table, search, pulse, access, cutoff, market, relay, relayHistory, abuse, adminActivity,
+          coupons (list + overview), coupon (one coupon: funnel, money, uses, attempts, history)
    Every view but the top-bar pulse is written to admin_activity (kind 'view'). */
 import { many, one, q } from './_db.js';
 import { UserError, guarded, query, send } from './_auth.js';
@@ -211,10 +212,17 @@ async function user(uid) {
   ]);
   const flags = await many(`SELECT signal, score, detail, last_at FROM eimc.abuse_flags() WHERE user_id = $1 ORDER BY last_at DESC`, [uid])
     .catch(() => []);                                     // a database without 10_abuse.sql
+  const [coupons, couponTries] = await Promise.all([
+    many(`SELECT r.id, r.coupon_id, r.code, c.name, r.source, r.mode, r.status, r.list_price, r.discount, r.final_price, r.final_paise,
+                 r.reserved_at, r.redeemed_at, r.released_at, r.refunded_at, o.order_no
+            FROM coupon_redemptions r JOIN coupons c ON c.id = r.coupon_id LEFT JOIN orders o ON o.id = r.order_id
+           WHERE r.user_id = $1 ORDER BY coalesce(r.redeemed_at, r.reserved_at) DESC`, [uid]),
+    many(`SELECT a.at, a.code_entered, a.coupon_id, a.result, host(a.ip) AS ip FROM coupon_attempts a WHERE a.user_id = $1 ORDER BY a.at DESC LIMIT 50`, [uid]),
+  ]).catch(() => [[], []]);                               // a database without 16_coupons.sql
   const days = await many(`WITH d AS (SELECT generate_series((now() AT TIME ZONE $2)::date - 29, (now() AT TIME ZONE $2)::date, '1 day')::date AS day)
      SELECT d.day::text AS day, count(h.id)::int AS n FROM d LEFT JOIN login_history h ON h.user_id = $1 AND h.success AND (h.at AT TIME ZONE $2)::date = d.day
       GROUP BY d.day ORDER BY d.day`, [uid, TZ]);
-  return { user: u, profile, security, prefs, sub, history, licence, devices, sessions, logins, orders, methods, tickets, notes, feed, ideas, plans, stats, days, licenceEvents, flags };
+  return { user: u, profile, security, prefs, sub, history, licence, devices, sessions, logins, orders, methods, tickets, notes, feed, ideas, plans, stats, days, licenceEvents, flags, coupons, couponTries };
 }
 
 /* ════════════════════════════════════════════════ the other pages */
@@ -224,7 +232,7 @@ const subs = () => many(`SELECT s.id, s.user_id, u.client_id, u.full_name, u.ema
     FROM subscriptions s JOIN users u ON u.id = s.user_id WHERE s.is_current ORDER BY eimc.access_until(s) NULLS LAST`);
 
 const orders = () => many(`SELECT o.id, o.order_no, o.user_id, u.client_id, u.full_name, o.plan_code, o.billing_cycle, o.description, o.amount, o.discount,
-      o.gst_amount, o.total, o.coupon_code, o.status, o.created_at, i.invoice_no, p.status AS payment_status, p.failure_reason,
+      o.gst_amount, o.total, o.coupon_code, o.coupon_id, o.status, o.created_at, i.invoice_no, p.status AS payment_status, p.failure_reason,
       CASE pm.method_type WHEN 'card' THEN initcap(pm.card_brand) || ' •••• ' || pm.card_last4 WHEN 'upi' THEN 'UPI' ELSE pm.method_type END AS paid_with
     FROM orders o JOIN users u ON u.id = o.user_id
     LEFT JOIN invoices i ON i.order_id = o.id
@@ -543,7 +551,10 @@ async function flagCount() {
 }
 
 /* ════════════════════════════════════════════════ pulse: the small live numbers in the top bar */
-const pulse = async () => ({ ...(await pulseRow()), flags: await flagCount(), relay_alerts: await relayAlertCount() });
+const pulse = async () => ({ ...(await pulseRow()), flags: await flagCount(), relay_alerts: await relayAlertCount(), coupons_ending: await couponsEnding() });
+// coupons switched on that end within 3 days (0 on a database without 16_coupons.sql)
+const couponsEnding = () => one(`SELECT count(*)::int AS n FROM coupons WHERE active AND archived_at IS NULL AND ends_at > now() AND ends_at < now() + interval '3 days'`)
+  .then(r => r.n, () => 0);
 const relayAlertCount = () => one(`SELECT count(*)::int AS n FROM relay_alerts WHERE resolved_at IS NULL AND acked_at IS NULL AND level <> 'info'`)
   .then(r => r.n, () => 0);
 const pulseRow = () => one(`SELECT
@@ -590,6 +601,120 @@ async function adminActivity() {
   return { admins, sessions, activity, daily, me: current()?.admin || null };
 }
 
+
+/* ════════════════════════════════════════════════ coupons */
+// per coupon: what it is, its state, and every number the list and the coupon page need
+const COUPON_STATS = `
+  SELECT c.*, eimc.coupon_state(c) AS state, eimc.coupon_used(c.id) AS used,
+         ca.full_name AS created_by_name, ua.full_name AS updated_by_name,
+         (SELECT count(*) FROM coupon_users cu WHERE cu.coupon_id = c.id)::int AS allowed_users,
+         a.attempts, a.attempts_ok, a.tried_users,
+         r.uses, r.uses_live, r.refunded, r.holding, r.checkouts, r.discount_given, r.last_use,
+         o.revenue, o.refunded_amount,
+         later.after_revenue, later.renewals
+    FROM coupons c
+    LEFT JOIN admin_accounts ca ON ca.id = c.created_by
+    LEFT JOIN admin_accounts ua ON ua.id = c.updated_by
+    LEFT JOIN LATERAL (SELECT count(*)::int AS attempts, count(*) FILTER (WHERE x.result = 'OK')::int AS attempts_ok,
+                              count(DISTINCT x.user_id)::int AS tried_users
+                         FROM coupon_attempts x WHERE x.coupon_id = c.id) a ON true
+    LEFT JOIN LATERAL (SELECT count(*) FILTER (WHERE x.status IN ('redeemed', 'refunded'))::int AS uses,
+                              count(*) FILTER (WHERE x.status IN ('redeemed', 'refunded') AND x.mode = 'live')::int AS uses_live,
+                              count(*) FILTER (WHERE x.status = 'refunded')::int AS refunded,
+                              count(*) FILTER (WHERE x.status = 'reserved' AND x.expires_at > now())::int AS holding,
+                              count(DISTINCT x.checkout_id)::int AS checkouts,
+                              coalesce(sum(x.discount) FILTER (WHERE x.status = 'redeemed'), 0) AS discount_given,
+                              max(x.redeemed_at) AS last_use
+                         FROM coupon_redemptions x WHERE x.coupon_id = c.id) r ON true
+    LEFT JOIN LATERAL (SELECT coalesce(sum(x.total) FILTER (WHERE x.status = 'paid'), 0) AS revenue,
+                              coalesce(sum(x.total) FILTER (WHERE x.status = 'refunded'), 0) AS refunded_amount
+                         FROM orders x WHERE x.coupon_id = c.id) o ON true
+    -- what the coupon's customers paid at the full price afterwards (the point of a first-month coupon)
+    LEFT JOIN LATERAL (SELECT coalesce(sum(x.total), 0) AS after_revenue, count(*)::int AS renewals
+                         FROM coupon_redemptions d JOIN orders x ON x.user_id = d.user_id AND x.status = 'paid'
+                          AND x.created_at > d.redeemed_at AND x.id IS DISTINCT FROM d.order_id AND x.coupon_id IS NULL
+                        WHERE d.coupon_id = c.id AND d.status IN ('redeemed', 'refunded')) later ON true`;
+
+async function coupons() {
+  const [list, totals, series, results, unknown, recent, plans] = await Promise.all([
+    many(`${COUPON_STATS} ORDER BY c.archived_at IS NOT NULL, c.created_at DESC`),
+    one(`SELECT (SELECT count(*) FROM coupons c WHERE eimc.coupon_state(c) = 'active')::int AS active,
+                (SELECT count(*) FROM coupons c WHERE c.active AND c.archived_at IS NULL AND c.ends_at > now() AND c.ends_at < now() + interval '3 days')::int AS ending,
+                (SELECT count(*) FROM coupon_redemptions WHERE status IN ('redeemed', 'refunded') AND redeemed_at > now() - interval '30 days')::int AS uses_30,
+                (SELECT coalesce(sum(discount), 0) FROM coupon_redemptions WHERE status = 'redeemed' AND redeemed_at > now() - interval '30 days') AS discount_30,
+                (SELECT coalesce(sum(discount), 0) FROM coupon_redemptions WHERE status = 'redeemed') AS discount_all,
+                (SELECT coalesce(sum(total), 0) FROM orders WHERE coupon_id IS NOT NULL AND status = 'paid') AS revenue_first,
+                (SELECT count(*) FROM coupon_attempts WHERE at > now() - interval '30 days')::int AS attempts_30,
+                (SELECT count(*) FROM coupon_attempts WHERE at > now() - interval '30 days' AND result = 'OK')::int AS attempts_ok_30,
+                (SELECT count(DISTINCT user_id) FROM coupon_redemptions WHERE status IN ('redeemed', 'refunded'))::int AS customers`),
+    many(`WITH d AS (SELECT generate_series((now() AT TIME ZONE '${TZ}')::date - 89, (now() AT TIME ZONE '${TZ}')::date, '1 day')::date AS day)
+          SELECT d.day::text AS day,
+                 (SELECT count(*) FROM coupon_redemptions r WHERE r.status IN ('redeemed', 'refunded') AND (r.redeemed_at AT TIME ZONE '${TZ}')::date = d.day)::int AS uses,
+                 (SELECT count(*) FROM coupon_attempts a WHERE (a.at AT TIME ZONE '${TZ}')::date = d.day)::int AS attempts
+            FROM d ORDER BY d.day`),
+    many(`SELECT result, count(*)::int AS n FROM coupon_attempts WHERE at > now() - interval '90 days' GROUP BY result ORDER BY n DESC`),
+    many(`SELECT upper(code_entered) AS code, count(*)::int AS n, count(DISTINCT user_id)::int AS users, max(at) AS last_at
+            FROM coupon_attempts WHERE coupon_id IS NULL AND result <> 'RATE_LIMIT' AND at > now() - interval '90 days'
+           GROUP BY 1 ORDER BY n DESC, last_at DESC LIMIT 15`),
+    many(`SELECT r.id, r.coupon_id, r.code, r.user_id, u.client_id, u.full_name, r.source, r.mode, r.status, r.discount, r.final_price,
+                 coalesce(r.redeemed_at, r.reserved_at) AS at, o.order_no
+            FROM coupon_redemptions r JOIN users u ON u.id = r.user_id LEFT JOIN orders o ON o.id = r.order_id
+           WHERE r.status IN ('redeemed', 'refunded') ORDER BY r.redeemed_at DESC LIMIT 50`),
+    many(`SELECT code, name, price_monthly, is_sellable FROM plans WHERE price_monthly > 0 ORDER BY sort_order, code`),
+  ]);
+  return { coupons: list, totals, series, results, unknown, recent, plans };
+}
+
+async function coupon(cid) {
+  const c = await one(`${COUPON_STATS} WHERE c.id = $1`, [cid]);
+  if (!c) throw new UserError('That coupon was not found.', 404);
+  const [allowed, uses, attempts, funnel, series, results, renewDist, history, plans] = await Promise.all([
+    many(`SELECT u.id, u.client_id, u.full_name, u.email, cu.added_at FROM coupon_users cu JOIN users u ON u.id = cu.user_id
+           WHERE cu.coupon_id = $1 ORDER BY u.full_name`, [cid]),
+    many(`SELECT r.*, u.client_id, u.full_name, u.email, o.order_no, o.total AS order_total, o.status AS order_status,
+                 s.status AS sub_status, eimc.access_until(s) AS access_until,
+                 (SELECT count(*) FROM orders x WHERE x.user_id = r.user_id AND x.status = 'paid' AND x.coupon_id IS NULL
+                     AND x.created_at > r.redeemed_at AND x.id IS DISTINCT FROM r.order_id)::int AS renewals,
+                 (SELECT coalesce(sum(x.total), 0) FROM orders x WHERE x.user_id = r.user_id AND x.status = 'paid' AND x.coupon_id IS NULL
+                     AND x.created_at > r.redeemed_at AND x.id IS DISTINCT FROM r.order_id) AS paid_after
+            FROM coupon_redemptions r JOIN users u ON u.id = r.user_id
+            LEFT JOIN orders o ON o.id = r.order_id
+            LEFT JOIN subscriptions s ON s.user_id = r.user_id AND s.is_current
+           WHERE r.coupon_id = $1 ORDER BY coalesce(r.redeemed_at, r.reserved_at) DESC LIMIT 2000`, [cid]),
+    many(`SELECT a.id, a.at, a.code_entered, a.result, a.plan_code, host(a.ip) AS ip, a.user_agent, a.user_id, u.client_id, u.full_name
+            FROM coupon_attempts a LEFT JOIN users u ON u.id = a.user_id WHERE a.coupon_id = $1 ORDER BY a.at DESC LIMIT 1000`, [cid]),
+    one(`SELECT (SELECT count(DISTINCT user_id) FROM coupon_attempts WHERE coupon_id = $1)::int AS typed,
+                (SELECT count(DISTINCT user_id) FROM coupon_attempts WHERE coupon_id = $1 AND result = 'OK')::int AS valid,
+                (SELECT count(DISTINCT user_id) FROM coupon_redemptions WHERE coupon_id = $1)::int AS checkout,
+                (SELECT count(DISTINCT user_id) FROM coupon_redemptions WHERE coupon_id = $1 AND status IN ('redeemed', 'refunded'))::int AS paid,
+                (SELECT count(DISTINCT r.user_id) FROM coupon_redemptions r JOIN subscriptions s ON s.user_id = r.user_id AND s.is_current
+                  WHERE r.coupon_id = $1 AND r.status IN ('redeemed', 'refunded') AND eimc.access_until(s) > now())::int AS active,
+                (SELECT count(DISTINCT r.user_id) FROM coupon_redemptions r JOIN orders x ON x.user_id = r.user_id AND x.status = 'paid'
+                    AND x.coupon_id IS NULL AND x.created_at > r.redeemed_at AND x.id IS DISTINCT FROM r.order_id
+                  WHERE r.coupon_id = $1 AND r.status IN ('redeemed', 'refunded'))::int AS renewed`, [cid]),
+    many(`WITH b AS (SELECT least((now() AT TIME ZONE '${TZ}')::date, greatest((c.created_at AT TIME ZONE '${TZ}')::date, (now() AT TIME ZONE '${TZ}')::date - 179)) AS a
+                       FROM coupons c WHERE c.id = $1),
+               d AS (SELECT generate_series((SELECT a FROM b), (now() AT TIME ZONE '${TZ}')::date, '1 day')::date AS day)
+          SELECT d.day::text AS day,
+                 (SELECT count(*) FROM coupon_redemptions r WHERE r.coupon_id = $1 AND r.status IN ('redeemed', 'refunded') AND (r.redeemed_at AT TIME ZONE '${TZ}')::date = d.day)::int AS uses,
+                 (SELECT count(*) FROM coupon_attempts a WHERE a.coupon_id = $1 AND (a.at AT TIME ZONE '${TZ}')::date = d.day)::int AS attempts
+            FROM d ORDER BY d.day`, [cid]),
+    many(`SELECT result, count(*)::int AS n FROM coupon_attempts WHERE coupon_id = $1 GROUP BY result ORDER BY n DESC`, [cid]),
+    many(`SELECT least(n, 6) AS months, count(*)::int AS customers FROM (
+            SELECT r.user_id, (SELECT count(*) FROM orders x WHERE x.user_id = r.user_id AND x.status = 'paid' AND x.coupon_id IS NULL
+                                 AND x.created_at > r.redeemed_at AND x.id IS DISTINCT FROM r.order_id)::int AS n
+              FROM coupon_redemptions r WHERE r.coupon_id = $1 AND r.status IN ('redeemed', 'refunded')) t
+          GROUP BY 1 ORDER BY 1`, [cid]),
+    many(`SELECT x.id, x.at, x.action, x.details, x.result, x.error, coalesce(a.full_name, x.admin_id) AS admin
+            FROM admin_activity x LEFT JOIN admin_accounts a ON a.id = x.admin_account_id
+           WHERE x.kind = 'change' AND x.action LIKE 'coupon%'
+             AND (x.target = 'coupon ' || $1::text OR x.details -> 'result' ->> 'id' = $1::text)
+           ORDER BY x.at DESC LIMIT 200`, [cid]),
+    many(`SELECT code, name, price_monthly, is_sellable FROM plans WHERE price_monthly > 0 ORDER BY sort_order, code`),
+  ]);
+  return { coupon: c, allowed, uses, attempts, funnel, series, results, renewDist, history, plans };
+}
+
 const VIEWS = {
   adminActivity: () => adminActivity(),
   overview: () => overview(),
@@ -613,6 +738,8 @@ const VIEWS = {
   relay: () => relayLive(),
   relayHistory: qs => relayHistory(qs.range),
   abuse: () => abuse(),
+  coupons: () => coupons(),
+  coupon: qs => coupon(id(qs.id)),
 };
 
 export default guarded(async (req, res) => {

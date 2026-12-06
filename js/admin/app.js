@@ -20,13 +20,15 @@ const PAGES = {
   abuse:    { title: 'Abuse flags', icon: 'alert', load: () => import('./p-abuse.js'), badge: 'flags', hot: true },
   orders:   { title: 'Orders & revenue', icon: 'receipt', load: () => import('./p-orders.js') },
   plans:    { title: 'Plans & pricing', icon: 'tag', load: () => import('./p-plans.js') },
+  coupons:  { title: 'Coupons', icon: 'cash', load: () => import('./p-coupons.js'), badge: 'coupons_ending' },
+  coupon:   { title: 'Coupon', icon: 'cash', load: () => import('./p-coupon.js'), hidden: true, parent: 'coupons' },
   messages: { title: 'Email & push', icon: 'send', load: () => import('./p-messages.js') },
   support:  { title: 'Support', icon: 'help', load: () => import('./p-support.js'), badge: 'tickets', hot: true },
   ideas:    { title: 'Ideas board', icon: 'bulb', load: () => import('./p-ideas.js') },
   db:       { title: 'Database', icon: 'db', load: () => import('./p-db.js') },
   sql:      { title: 'SQL console', icon: 'code', load: () => import('./p-sql.js') },
 };
-const GROUPS = [['Analyse', ['overview', 'activity', 'admins']], ['People', ['users', 'subs']], ['Terminal', ['access', 'market', 'relay', 'abuse']], ['Money', ['orders', 'plans']],
+const GROUPS = [['Analyse', ['overview', 'activity', 'admins']], ['People', ['users', 'subs']], ['Terminal', ['access', 'market', 'relay', 'abuse']], ['Money', ['orders', 'plans', 'coupons']],
   ['Reach', ['messages']], ['Help', ['support', 'ideas']], ['Data', ['db', 'sql']]];
 
 const view = $('#view');
@@ -40,6 +42,7 @@ function parse() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean).map(decodeURIComponent);
   let key = parts[0] || 'overview';
   if (key === 'users' && parts[1]) key = 'user';
+  if (key === 'coupons' && parts[1]) key = 'coupon';
   if (!PAGES[key]) key = 'overview';
   return { key, params: parts.slice(1) };
 }
