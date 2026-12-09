@@ -47,7 +47,7 @@ function head(v) {
       <h1>${u.full_name} ${planPill(s?.plan_code)} ${subPill(s?.status)} ${u.status !== 'active' ? userPill(u.status) : ''} ${u.role !== 'customer' ? html`<span class="st-pill vio">${u.role}</span>` : ''}</h1>
       <div class="up-meta">
         <span>${icon('user')}Client <button type="button" class="mono" data-copy="${u.client_id}" title="Copy">${u.client_id}</button></span>
-        <span>${icon('mail')}<button type="button" data-copy="${u.email}" title="Copy">${u.email}</button>${u.email_verified ? html`<span class="vf">verified</span>` : ''}</span>
+        <span>${icon('mail')}<button type="button" data-copy="${u.email}" title="Copy">${u.email}</button>${u.email_verified ? html`<span class="vf">verified</span>` : html` <span class="st-pill warn" title="Has not entered the 6-digit code from their email">waiting for code</span>`}</span>
         ${u.phone ? html`<span>${icon('phone')}<button type="button" data-copy="${u.phone}">${u.phone}</button></span>` : ''}
         <span>${icon('calendar')}Joined ${date(u.created_at)}${u.signup_source === 'website' ? html` · signed up on the website${u.signup_ip ? ` (${u.signup_ip})` : ''}` : u.signup_source === 'admin' ? ' · added by admin' : ''}</span>
         <span>${icon('clock')}Last sign-in ${ago(u.last_login_at)}</span>
@@ -119,6 +119,36 @@ const tblCard = (title, extra, head, rows, empty = 'Nothing yet') => html`<div c
   <div class="dt-w"><table class="tbl"><thead><tr>${head.map(h => html`<th class="${h.startsWith('>') ? 'r' : ''}">${h.replace(/^>/, '')}</th>`)}</tr></thead>
   <tbody>${rows.length ? rows : html`<tr><td colspan="${head.length}"><div class="empty-s">${empty}</div></td></tr>`}</tbody></table></div></div>`;
 
+/* ── email check (DB 18_email_verify.sql) ─────────────────────────── */
+const CODE_FOR = { signup: 'Sign-up', change: 'New email' };
+function codeState(c) {
+  if (c.used_at) return html`<span class="st-pill ok">Entered ${dtime(c.used_at)}</span>`;
+  if (c.sent_ok === false) return html`<span class="st-pill bad" title="${c.send_error || ''}">Not sent</span>`;
+  if (c.dead) return html`<span class="st-pill mute">${c.attempts >= 5 ? '5 wrong tries' : 'Replaced'}</span>`;
+  if (new Date(c.expires_at) < new Date()) return html`<span class="st-pill mute">Expired</span>`;
+  return html`<span class="st-pill info">Waiting</span>`;
+}
+function emailCard() {
+  const u = D.user, e = D.email || { codes: [] };
+  const waiting = !u.email_verified, pending = u.pending_email;
+  return html`<div class="card lit" id="c-email"><div class="card-h"><h2>${icon('mail')} Email check</h2>
+      <div class="r">${waiting ? html`<span class="st-pill warn">Waiting for code</span>` : html`<span class="st-pill ok">Verified${u.email_verified_at ? ` ${date(u.email_verified_at)}` : ''}</span>`}</div></div>
+    <div class="nt ${waiting || pending ? 'warn' : ''}" style="margin-bottom:14px">${icon(waiting || pending ? 'alert' : 'info')}<span>${waiting
+      ? html`<b>${u.email}</b> has not been confirmed.${e.required ? html` Until it is, this account has <b>no trial</b>, cannot buy and cannot sign in to the terminal.` : ' Codes are not required right now (Access → Email codes), so nothing is locked.'}`
+      : pending ? html`They asked to change their email to <b>${pending}</b>. It changes once they enter the code sent there.`
+      : html`Codes go out from the Gmail set in Vercel (mail mode: <b>${e.mail}</b>). The code itself is never stored or shown.`}</span></div>
+    <div class="qa">
+      ${waiting || pending ? html`<button type="button" class="btn" data-em="send">${icon('send')}Send new code</button>` : ''}
+      ${waiting ? html`<button type="button" class="btn btn-gold" data-em="verify">${icon('check')}Mark verified</button>` : ''}
+      ${pending ? html`<button type="button" class="btn btn-quiet" data-em="cancel">${icon('x')}Cancel email change</button>` : ''}
+    </div>
+    ${e.codes.length ? html`<div class="dt-w mt12"><table class="tbl"><thead><tr><th>Sent</th><th>For</th><th>To</th><th>By</th><th class="r">Wrong tries</th><th>State</th></tr></thead><tbody>
+      ${e.codes.map(c => html`<tr><td class="nw">${dtime(c.created_at)}${c.ip ? html`<small class="mono">${c.ip}</small>` : ''}</td><td>${CODE_FOR[c.purpose] || c.purpose}</td><td>${c.email}</td>
+        <td>${c.sent_by === 'customer' ? 'Customer' : 'Admin'}</td><td class="r mono">${c.attempts}</td><td>${codeState(c)}${c.send_error ? html`<small>${c.send_error}</small>` : ''}</td></tr>`)}
+    </tbody></table></div>` : html`<p class="mini mt12">No codes sent to this account yet.</p>`}
+  </div>`;
+}
+
 /* ── panes ────────────────────────────────────────────────────────── */
 const PANES = {
   overview() {
@@ -151,7 +181,7 @@ const PANES = {
     const f = (name, label, value, extra = '') => html`<div class="fld"><label>${label}</label><input name="${name}" value="${value ?? ''}" ${raw(extra)}></div>`;
     const sel = (name, label, value, opts) => html`<div class="fld"><label>${label}</label><select name="${name}">${opts.map(o => html`<option value="${o}" ${o === value ? 'selected' : ''}>${cap(o)}</option>`)}</select></div>`;
     const sw = (name, label, sub, on) => html`<li><div><b>${label}</b><span>${sub}</span></div><label class="sw"><input type="checkbox" name="${name}" ${on ? 'checked' : ''}><i></i></label></li>`;
-    return html`<form class="card lit" id="f-user"><div class="card-h"><h2>Account</h2><small>what they sign in with</small></div>
+    return html`${emailCard()}<form class="card lit" id="f-user"><div class="card-h"><h2>Account</h2><small>what they sign in with</small></div>
       <div class="form-g">${f('first_name', 'First name', u.first_name)}${f('last_name', 'Last name', u.last_name)}${f('email', 'Email', u.email, 'type="email"')}${f('phone', 'Mobile', u.phone)}
         ${f('client_id', 'Client ID', u.client_id, 'pattern="[Ee][Ii][Mm][Cc][1-9]\\d{7}" maxlength="12" title="EIMC and 8 digits, like EIMC27492718" class="mono"')}${f('created_at', 'Member since', isoLocal(u.created_at), 'type="datetime-local"')}
         ${sel('status', 'Account status', u.status, ['active', 'suspended', 'deleted'])}${sel('role', 'Role', u.role, ['customer', 'support', 'admin'])}${f('blocked_reason', 'Block reason', u.blocked_reason)}
@@ -320,6 +350,14 @@ const WIRE = {
     $('[data-go]', p)?.addEventListener('click', () => $(`#u-tabs [data-t="activity"]`).click());
   },
   profile(p) {
+    $$('[data-em]', p).forEach(b => b.addEventListener('click', async () => {
+      const w = b.dataset.em;
+      if (w === 'verify' && !await confirmBox(`Mark ${D.user.email} as verified?`,
+        'Do this only if you know the email is theirs. If they never had a plan, their 1-day Pro trial starts now, as if they had entered the code.', { label: 'Mark verified' })) return;
+      const run = { send: () => api.do('emailCodeSend', uid), verify: () => api.do('emailVerify', uid), cancel: () => api.do('emailPendingCancel', uid) }[w];
+      const msg = { send: r => `Code sent to ${r.to}`, verify: r => (r.trial_started ? 'Verified, and the 1-day Pro trial started' : 'Email marked verified'), cancel: 'Email change cancelled' }[w];
+      act(b, run, msg).then(() => reload(), () => {});
+    }));
     onSubmit(p, '#f-user', f => api.do('updateUser', uid, { ...f, created_at: f.created_at ? new Date(f.created_at).toISOString() : null }), 'Account saved');
     onSubmit(p, '#f-prof', f => api.do('updateProfile', uid, f), 'Details saved');
     onSubmit(p, '#f-prefs', f => api.do('updatePrefs', uid, f), 'Switches saved');

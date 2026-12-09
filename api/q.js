@@ -8,6 +8,7 @@ import { UserError, guarded, query, send } from './_auth.js';
 import { current } from './_ctx.js';
 import { logView, redact } from './_activity.js';
 import { mailMode } from './_mail.js';
+import { codeHistory } from './_email.js';
 
 const TZ = 'Asia/Kolkata';
 const id = v => { const s = String(v ?? ''); if (!/^\d{1,18}$/.test(s)) throw new UserError('Bad id.'); return s; };
@@ -112,7 +113,7 @@ async function overview() {
            (SELECT count(*) FROM subscriptions WHERE is_current AND status IN ('active','past_due') AND billing_cycle <> 'trial')::int AS paying_now`),
     many(`SELECT status AS k, count(*)::int AS n FROM support_tickets GROUP BY 1`),
   ]);
-  return { k, signups, revenue, logins, heat, plans, statuses, geo, os, versions, methods, expiring, risk, feed, ideas, funnel, tickets, mail: mailMode(), at: new Date().toISOString() };
+  return { k, signups, revenue, logins, heat, plans, statuses, geo, os, versions, methods, expiring, risk, feed, ideas, funnel, tickets, mail: mailMode(), email: await emailStats(), at: new Date().toISOString() };
 }
 
 /* everything that happened, newest first */
@@ -142,7 +143,7 @@ function activityFeed(limit, userId = null) {
 
 /* ════════════════════════════════════════════════ users */
 const USER_COLS = `u.id, u.client_id, u.first_name, u.last_name, u.full_name, u.email, u.phone, u.role, u.status, u.blocked_reason,
-  u.email_verified, u.phone_verified, u.created_at, u.updated_at, u.last_login_at, u.signup_source, host(u.signup_ip) AS signup_ip`;
+  u.email_verified, u.phone_verified, u.pending_email, u.email_verified_at, u.created_at, u.updated_at, u.last_login_at, u.signup_source, host(u.signup_ip) AS signup_ip`;
 
 async function users() {
   return many(`SELECT ${USER_COLS}, p.city, p.state,
@@ -222,7 +223,13 @@ async function user(uid) {
   const days = await many(`WITH d AS (SELECT generate_series((now() AT TIME ZONE $2)::date - 29, (now() AT TIME ZONE $2)::date, '1 day')::date AS day)
      SELECT d.day::text AS day, count(h.id)::int AS n FROM d LEFT JOIN login_history h ON h.user_id = $1 AND h.success AND (h.at AT TIME ZONE $2)::date = d.day
       GROUP BY d.day ORDER BY d.day`, [uid, TZ]);
-  return { user: u, profile, security, prefs, sub, history, licence, devices, sessions, logins, orders, methods, tickets, notes, feed, ideas, plans, stats, days, licenceEvents, flags, coupons, couponTries };
+  // email codes (DB 18): what was sent and whether it arrived; never the code itself
+  const [emailCodes, emailPolicy] = await Promise.all([
+    codeHistory(uid).catch(() => []),
+    one(`SELECT (to_jsonb(p) ->> 'email_verify_required')::boolean AS required FROM app_policy p`),
+  ]);
+  const email = { codes: emailCodes, required: !!emailPolicy?.required, mail: mailMode() };
+  return { user: u, profile, security, prefs, sub, history, licence, devices, sessions, logins, orders, methods, tickets, notes, feed, ideas, plans, stats, days, licenceEvents, flags, coupons, couponTries, email };
 }
 
 /* ════════════════════════════════════════════════ the other pages */
@@ -389,7 +396,18 @@ async function access() {
                 (SELECT count(*) FROM licence_events WHERE event IN ('activate','refresh') AND at > now() - interval '24 hours')::int AS checks_24h`),
     many(`SELECT code, name FROM plans ORDER BY sort_order`),
   ]);
-  return { policy, service, releases, notices, versions, events, totals, plans };
+  return { policy, service, releases, notices, versions, events, totals, plans, email: await emailStats() };
+}
+
+/* email codes at a glance (DB 18): for Access and the Overview */
+async function emailStats() {
+  const r = await one(`SELECT
+      (SELECT count(*) FROM users WHERE NOT email_verified AND role = 'customer' AND status = 'active')::int AS waiting,
+      (SELECT count(*) FROM email_codes WHERE created_at > now() - interval '24 hours')::int AS sent_24h,
+      (SELECT count(*) FROM email_codes WHERE created_at > now() - interval '24 hours' AND sent_ok = false)::int AS failed_24h,
+      (SELECT count(*) FROM email_codes WHERE created_at > now() - interval '24 hours' AND used_at IS NOT NULL)::int AS used_24h,
+      (SELECT send_error FROM email_codes WHERE sent_ok = false ORDER BY created_at DESC LIMIT 1) AS last_error`).catch(() => null);
+  return { ...(r || {}), mail: mailMode(), from: process.env.MAIL_FROM || process.env.SMTP_USER || null };
 }
 
 /* who a new minimum version would lock out (PCs still in use, on builds older than v) */

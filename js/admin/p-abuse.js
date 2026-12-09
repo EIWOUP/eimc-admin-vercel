@@ -30,6 +30,9 @@ export const SIGNALS = {
   signup_burst: { label: 'Sign-up burst', lvl: 'info', strength: 'Weak',
     what: '4+ accounts signed up from one address within 30 days.',
     fix: 'Offices and hostels share addresses. Check whether the accounts look like the same person.' },
+  code_flood: { label: 'Code flood', lvl: 'warn', strength: 'Medium',
+    what: '8+ email codes asked for one account in 24 hours: someone hammering Resend, or a script.',
+    fix: 'The code limits already stop it. If it keeps up, suspend the account.' },
 };
 const ORDER = Object.keys(SIGNALS);
 
@@ -43,6 +46,7 @@ function evidence(f) {
     case 'pc_churn': return `${d.pcs} PCs on a ${d.seats}-PC plan`;
     case 'shared_pc': return `“${d.pc || 'PC'}” is on ${d.accounts} accounts`;
     case 'signup_burst': return `${d.accounts} accounts from ${d.ip}`;
+    case 'code_flood': return `${d.codes} codes in 24 h${d.networks?.length ? ` · from ${d.networks.join(', ')}` : ''}`;
     default: return JSON.stringify(d);
   }
 }

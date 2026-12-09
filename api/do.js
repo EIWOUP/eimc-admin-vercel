@@ -7,7 +7,8 @@ import { audit, many, one, q, tx } from './_db.js';
 import { current } from './_ctx.js';
 import { diff, logActivity, redact } from './_activity.js';
 import { UserError, body, guarded, send } from './_auth.js';
-import { fill, renderEmail, sendMail } from './_mail.js';
+import { fill, mailMode, renderEmail, sendMail } from './_mail.js';
+import { EmailError, emailState, sendCode } from './_email.js';
 import { qi, relayCall, tableMeta } from './q.js';
 
 const str = (v, max = 200) => String(v ?? '').trim().slice(0, max);
@@ -33,7 +34,8 @@ const PRIORITY = ['low', 'normal', 'high', 'urgent'];
 const IDEA_STATUS = ['new', 'review', 'considering', 'planned', 'shipped'];
 const ORDER_STATUS = ['created', 'paid', 'failed', 'refunded', 'cancelled'];
 const CHANNELS = ['in_app', 'push', 'email', 'sms', 'whatsapp'];
-const ABUSE_SIGNALS = ['licence_copied', 'token_reuse', 'device_mismatch', 'many_places', 'pc_churn', 'shared_pc', 'signup_burst'];
+const ABUSE_SIGNALS = ['licence_copied', 'token_reuse', 'device_mismatch', 'many_places', 'pc_churn', 'shared_pc', 'signup_burst', 'code_flood'];
+const adminActor = () => `admin:${current()?.admin?.accountId || '?'}`;
 const licenceKey = () => 'EIMC-' + Array.from({ length: 3 }, () => crypto.randomBytes(2).toString('hex').toUpperCase()).join('-');
 
 async function planPrice(c, code, cycle) {
@@ -152,14 +154,70 @@ const actions = {
     if (clientId != null && !/^EIMC[1-9]\d{7}$/.test(clientId)) throw new UserError('Client ID must be EIMC and 8 digits, like EIMC27492718.');
     const joined = d.created_at ? date(d.created_at, 'Joined date') : null;
     await tx(async c => {
+      const was = (await c.query(`SELECT email_verified FROM users WHERE id = $1 FOR UPDATE`, [uid])).rows[0];
       await c.query(`UPDATE users SET first_name = $2, last_name = $3, email = $4, phone = $5, status = $6, role = $7,
                        blocked_reason = $8, email_verified = $9, phone_verified = $10,
                        client_id = coalesce($11::text, client_id), created_at = coalesce($12::timestamptz, created_at) WHERE id = $1`,
         [uid, first, last, email, phone, status, role, nul(d.blocked_reason, 300), bool(d.email_verified), bool(d.phone_verified), clientId, joined]);
       // a suspended or deleted account is signed out everywhere at once
       if (status !== 'active') await c.query(`UPDATE sessions SET revoked = true WHERE user_id = $1 AND NOT revoked`, [uid]);
+      // ticking "Email verified" on a sign-up still waiting for its code does what the code does:
+      // eimc.verify_email() also starts the 1-day Pro trial if they never had a plan
+      if (was && !was.email_verified && bool(d.email_verified)) await c.query(`SELECT eimc.verify_email($1, $2)`, [uid, adminActor()]);
       await audit(c, uid, 'admin.user.updated', { status, role, email });
-    }).catch(e => { if (e.code === '23505') throw new UserError('That client ID, email or mobile number already belongs to another account.'); throw e; });
+    }).catch(e => { if (e.code === '23505') throw new UserError('That client ID, email (or a dotted copy of the same Gmail) or mobile number already belongs to another account.'); throw e; });
+  },
+
+  /* ---- email codes (DB 18_email_verify.sql, api/_email.js) */
+  // a new 6-digit code: to the sign-up email while unverified, else to the pending new email
+  async emailCodeSend([uid]) {
+    uid = id(uid);
+    const es = await emailState(uid);
+    if (!es) throw new UserError('That user does not exist.');
+    if (es.verified && !es.pending) throw new UserError('Their email is already verified and no change is waiting.');
+    try {
+      const r = await sendCode({ userId: uid, email: es.verified ? es.pending : es.email, purpose: es.verified ? 'change' : 'signup', sentBy: adminActor() });
+      await audit(null, uid, 'admin.email_code.sent', { to: es.verified ? es.pending : es.email });
+      return r;
+    } catch (e) { if (e instanceof EmailError) throw new UserError(e.message); throw e; }
+  },
+  // verified without a code (they showed the email some other way); starts the trial like the code
+  async emailVerify([uid]) {
+    uid = id(uid);
+    const r = (await one(`SELECT eimc.verify_email($1, $2) AS r`, [uid, adminActor()])).r;
+    await audit(null, uid, 'admin.email.verified', r);
+    return r;
+  },
+  async emailPendingCancel([uid]) {
+    uid = id(uid);
+    await q(`UPDATE users SET pending_email = NULL WHERE id = $1`, [uid]);
+    await q(`UPDATE email_codes SET dead = true WHERE user_id = $1 AND purpose = 'change' AND used_at IS NULL`, [uid]);
+    await audit(null, uid, 'admin.email.pending_cancelled', null);
+  },
+  // the switch: on = new sign-ups get no trial until their Gmail code is entered
+  async emailVerifySwitch([on]) {
+    const v = bool(on);
+    if (v && mailMode() === 'outbox') throw new UserError('No mail server is set up (SMTP_HOST, SMTP_USER, SMTP_PASS in Vercel). Codes could not be sent, so new customers would be stuck. Set Gmail up first.');
+    await q(`UPDATE app_policy SET email_verify_required = $1, updated_at = now()`, [v]);
+    await audit(null, null, 'admin.email_verify.switch', { on: v });
+    return { on: v };
+  },
+  // proves the Gmail settings work: one email to the admin who presses the button
+  async mailTest([to]) {
+    const me = current()?.admin;
+    const acct = me?.accountId ? await one(`SELECT email, full_name FROM admin_accounts WHERE id = $1`, [me.accountId]) : null;
+    const dest = str(to, 320).toLowerCase() || acct?.email;
+    if (!dest || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(dest)) throw new UserError('Enter the address to send the test to.');
+    const mode = mailMode();
+    if (mode === 'outbox') throw new UserError('No mail server is set up yet: add SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS and MAIL_FROM in Vercel, then redeploy.');
+    const subject = 'EIMC test email';
+    const text = `This is a test from EIMC-Admin.
+
+If you can read this, customers will get their 6-digit codes from **${process.env.MAIL_FROM || process.env.SMTP_USER}**.`;
+    const r = await sendMail({ to: dest, subject, text: text.replace(/\*\*/g, ''), html: renderEmail({ subject, body: text }) });
+    await audit(null, null, 'admin.mail.test', { to: dest, ok: r.ok, mode, error: r.error || null });
+    if (!r.ok) throw new UserError(`Gmail refused it: ${r.error}. Check SMTP_USER and the app password.`);
+    return { to: dest, mode };
   },
 
   async updateProfile([uid, d = {}]) {

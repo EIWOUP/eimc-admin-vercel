@@ -77,6 +77,9 @@ export async function render(root, ctx) {
     ${kpi({ label: 'Terminals', ic: 'monitor', value: k.devices, sub: html`<span>on ${num(k.licences)} active licences</span>`, href: '#/db/devices' })}
     ${kpi({ label: 'Failed payments, 30 d', ic: 'card', value: k.failed_30, tone: k.failed_30 ? 'var(--heat-t)' : '', sub: html`<span>${num(k.paid_orders)} paid orders all-time</span>`, sp: d.revenue.map(x => x.failed), color: 'var(--heat)', href: '#/orders' })}
   </div>
+  ${d.email && (d.email.waiting || d.email.failed_24h) ? html`<div class="nt ${d.email.failed_24h ? 'warn' : ''} mt20">${icon('mail')}<span>
+    <b>${num(d.email.waiting)}</b> account${d.email.waiting === 1 ? '' : 's'} waiting for an email code · ${num(d.email.sent_24h)} codes sent in 24 h${d.email.failed_24h ? html` · <b>${num(d.email.failed_24h)} failed to send</b>` : ''}.
+    <a class="tlink" href="#/users">See them in Users → Waiting for email code</a> · <a class="tlink" href="#/access">Email settings</a></span></div>` : ''}
 
   <div class="g g21">
     <div class="card lit"><div class="card-h"><h2>Customer growth</h2><small>total customers, last 90 days</small><div class="r"><span class="st-pill gold">+${num(d.signups.reduce((a, x) => a + x.n, 0))} in 90 d</span></div></div><div id="ch-grow"></div></div>

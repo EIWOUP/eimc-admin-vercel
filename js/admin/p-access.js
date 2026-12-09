@@ -70,6 +70,8 @@ export async function render(root, ctx) {
     </form>
   </div>
 
+  ${emailCard()}
+
   ${tblCard(html`<h2>Releases</h2><small>what the terminal offers as the update</small>`, html`<button type="button" class="btn btn-sm btn-gold" data-rel-new>${icon('plus')}New release</button>`,
     ['Version', 'Channel', 'Released', 'Download', 'Notes', 'State', ''],
     D.releases.map(r => html`<tr><td><b class="mono" style="color:var(--bone)">${r.version}</b></td><td>${cap(r.channel)}</td><td class="nw">${date(r.released_at)}</td>
@@ -115,8 +117,45 @@ async function again() {
   mounted(v, CTX);
 }
 
+/* email codes (DB 18_email_verify.sql): the switch, the Gmail check and the last 24 hours */
+function emailCard() {
+  const e = D.email || {}, on = !!D.policy.email_verify_required, ready = e.mail && e.mail !== 'outbox';
+  return html`<div class="card lit mt20" id="c-email">
+    <div class="card-h"><h2>${icon('mail')} Email codes at sign-up</h2><div class="r">${on ? html`<span class="st-pill ok">Required</span>` : html`<span class="st-pill mute">Off</span>`}</div></div>
+    <div class="nt ${ready ? '' : 'warn'}" style="margin-bottom:16px">${icon(ready ? 'info' : 'alert')}<span>${ready
+      ? html`Codes are sent from <b>${e.from || 'the Gmail in SMTP_USER'}</b>. With codes <b>required</b>, a new website account gets <b>no trial, no buying and no terminal sign-in</b> until it enters the 6-digit code from its Gmail. Only @gmail.com addresses can sign up, with or without the switch.`
+      : html`<b>No mail server is set up.</b> Add SMTP_HOST=smtp.gmail.com, SMTP_PORT=465, SMTP_USER, SMTP_PASS (a Gmail app password) and MAIL_FROM in Vercel for the website and this admin, then redeploy. Until then codes cannot be required.`}</span></div>
+    <div class="g g4">
+      ${kpi('user', 'Waiting for a code', e.waiting ?? 0, 'accounts not confirmed yet', true)}
+      ${kpi('send', 'Codes sent, 24 h', e.sent_24h ?? 0, `${num(e.used_24h ?? 0)} entered`, true)}
+      ${kpi('alert', 'Failed to send, 24 h', e.failed_24h ?? 0, e.last_error ? `last: ${e.last_error}` : 'none', true)}
+      ${kpi('shield', 'Mail mode', e.mail || '—', ready ? 'Gmail SMTP' : 'not delivering', false)}
+    </div>
+    <div class="form-f"><span class="mini">Turning it off lets new sign-ups start their trial at once, as before.</span>
+      <div class="btns"><button type="button" class="btn btn-sm" id="mail-test">${icon('send')}Send test email</button>
+      ${on ? html`<button type="button" class="btn btn-sm btn-danger" id="email-switch" data-on="0">Stop requiring codes</button>` : html`<button type="button" class="btn btn-sm btn-gold" id="email-switch" data-on="1">Require email codes</button>`}</div></div>
+  </div>`;
+}
+
 export function mounted(view) {
   countUp(view);
+
+  /* email codes */
+  $('#mail-test', view)?.addEventListener('click', async e => {
+    const b = e.currentTarget;
+    const to = await modal({ title: 'Send a test email', text: 'One email through the Gmail settings, to prove they work before you require codes.',
+      body: html`<div class="fld"><label>Send it to</label><input name="to" type="email" placeholder="Leave empty to use your admin email"></div>`,
+      actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Send', submit: true, cls: 'btn-gold' }], submit: f => f.to || '' });
+    if (to === null || to === undefined) return;
+    act(b, () => api.do('mailTest', to), r => `Sent to ${r.to}. Check that inbox (and Spam).`).then(again, () => {});
+  });
+  $('#email-switch', view)?.addEventListener('click', async e => {
+    const b = e.currentTarget, on = b.dataset.on === '1';
+    if (!await confirmBox(on ? 'Require email codes?' : 'Stop requiring email codes?', on
+      ? 'From now on a new website account gets its trial only after entering the 6-digit code from its Gmail, and cannot buy or use the terminal before that. Send a test email first.'
+      : 'New sign-ups start their trial at once again, without proving the Gmail is theirs. Accounts waiting for a code are unlocked too.', { label: on ? 'Require codes' : 'Stop requiring', danger: !on })) return;
+    act(b, () => api.do('emailVerifySwitch', on), on ? 'Email codes are now required' : 'Email codes are off').then(again, () => {});
+  });
 
   /* cutoff: preview who it would lock out, confirm before saving one that locks anyone out */
   const fp = $('#f-policy', view), prev = $('#cut-prev', view);
