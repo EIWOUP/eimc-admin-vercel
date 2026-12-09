@@ -12,7 +12,7 @@
    send a new code for a customer (sentBy 'admin:<id>') and to show their code history. */
 import crypto from 'node:crypto';
 import { many, one, q } from './_db.js';
-import { mailMode, renderEmail, sendMail } from './_mail.js';
+import { mailMode, sendMail } from './_mail.js';
 
 export const CODE_MINUTES = 10;
 export const MAX_TRIES = 5;
@@ -99,17 +99,42 @@ export async function sendCode({ userId, email, purpose, ip = null, sentBy = 'cu
      VALUES ($1, $2, $3, $4, now() + make_interval(mins => $5), $6, $7) RETURNING id`,
     [userId, email, purpose, hashOf(userId, purpose, code), CODE_MINUTES, ip, sentBy]);
 
-  const subject = `Your EIMC code: ${code}`;
-  const text = [
-    purpose === 'change' ? `Your code to confirm this as your new EIMC email is **${code}**.` : `Your EIMC verification code is **${code}**.`,
-    `It works for ${CODE_MINUTES} minutes. Enter it on the page where you asked for it.`,
-    `Didn't ask for this? Someone may have typed your email by mistake. Ignore this email and nothing happens.`,
-  ].join('\n\n');
-  const r = await sendMail({ to: email, subject, text: text.replace(/\*\*/g, ''), html: renderEmail({ subject, body: text }) });
+  const { subject, text, html } = codeEmail(code, purpose);
+  const r = await sendMail({ to: email, subject, text, html });
   if (r.mode === 'outbox' && !process.env.VERCEL) console.log(`[email code] ${email}: ${code} (no mail server set: shown here for local testing only)`);
   await q(`UPDATE email_codes SET sent_ok = $2, send_error = $3, dead = dead OR NOT $2 WHERE id = $1`, [row.id, !!r.ok, r.ok ? null : r.error]);
   if (!r.ok) throw new EmailError('We could not send the email. Check the address, then try again in a minute.', 'mail', 502);
   return { sent: true, to: mask(email), resendIn: GAP_SEC, minutes: CODE_MINUTES };
+}
+
+
+/* The code email: plain and light on purpose, with no links, no web address and no images, so
+   spam filters treat it as a personal note rather than a marketing mail. */
+function codeEmail(code, purpose) {
+  const subject = `Your EIMC code: ${code}`;
+  const lead = purpose === 'change' ? 'Your code to confirm this as your new EIMC email is:' : 'Your EIMC verification code is:';
+  const after = `It works for ${CODE_MINUTES} minutes. Enter it on the page where you asked for it.`;
+  const ignore = 'If you did not ask for this code, ignore this email and nothing happens.';
+  const text = `${lead}
+
+${code}
+
+${after}
+
+${ignore}
+
+EIMC`;
+  const p = 'margin:0 0 14px';
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${subject}</title></head>
+<body style="margin:0;padding:0;background:#ffffff">
+<div style="max-width:480px;margin:0 auto;padding:28px 20px;font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.6;color:#1f2328">
+<p style="${p}">${lead}</p>
+<p style="margin:0 0 18px;font-size:30px;font-weight:700;letter-spacing:6px;color:#111111">${code}</p>
+<p style="${p}">${after}</p>
+<p style="${p};font-size:13px;color:#59636e">${ignore}</p>
+<p style="margin:0;font-size:13px;color:#59636e">EIMC</p>
+</div></body></html>`;
+  return { subject, text, html };
 }
 
 /* Checks a code typed by the customer. -> the email_codes row it matched (email, purpose);
