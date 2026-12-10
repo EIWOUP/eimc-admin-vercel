@@ -26,7 +26,7 @@ const httpsUrl = (v, label) => {
 };
 
 const SUB_STATUS = ['trialing', 'active', 'past_due', 'halted', 'cancelled', 'expired'];
-const CYCLES = ['trial', 'monthly'];   // eimc.vercel.app sells monthly only (plus the 1-day Pro trial)
+const CYCLES = ['trial', 'monthly'];   // eimc.vercel.app sells monthly only (plus the 1-hour Pro trial)
 const USER_STATUS = ['active', 'suspended', 'deleted'];
 const ROLES = ['customer', 'admin', 'support'];
 const TICKET_STATUS = ['open', 'in_progress', 'waiting_customer', 'resolved', 'closed'];
@@ -162,7 +162,7 @@ const actions = {
       // a suspended or deleted account is signed out everywhere at once
       if (status !== 'active') await c.query(`UPDATE sessions SET revoked = true WHERE user_id = $1 AND NOT revoked`, [uid]);
       // ticking "Email verified" on a sign-up still waiting for its code does what the code does:
-      // eimc.verify_email() also starts the 1-day Pro trial if they never had a plan
+      // eimc.verify_email() also starts the 1-hour Pro trial if they never had a plan
       if (was && !was.email_verified && bool(d.email_verified)) await c.query(`SELECT eimc.verify_email($1, $2)`, [uid, adminActor()]);
       await audit(c, uid, 'admin.user.updated', { status, role, email });
     }).catch(e => { if (e.code === '23505') throw new UserError('That client ID, email (or a dotted copy of the same Gmail) or mobile number already belongs to another account.'); throw e; });

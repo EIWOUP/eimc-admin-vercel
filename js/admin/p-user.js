@@ -353,9 +353,9 @@ const WIRE = {
     $$('[data-em]', p).forEach(b => b.addEventListener('click', async () => {
       const w = b.dataset.em;
       if (w === 'verify' && !await confirmBox(`Mark ${D.user.email} as verified?`,
-        'Do this only if you know the email is theirs. If they never had a plan, their 1-day Pro trial starts now, as if they had entered the code.', { label: 'Mark verified' })) return;
+        'Do this only if you know the email is theirs. If they never had a plan, their 1-hour Pro trial starts now, as if they had entered the code.', { label: 'Mark verified' })) return;
       const run = { send: () => api.do('emailCodeSend', uid), verify: () => api.do('emailVerify', uid), cancel: () => api.do('emailPendingCancel', uid) }[w];
-      const msg = { send: r => `Code sent to ${r.to}`, verify: r => (r.trial_started ? 'Verified, and the 1-day Pro trial started' : 'Email marked verified'), cancel: 'Email change cancelled' }[w];
+      const msg = { send: r => `Code sent to ${r.to}`, verify: r => (r.trial_started ? 'Verified, and the 1-hour Pro trial started' : 'Email marked verified'), cancel: 'Email change cancelled' }[w];
       act(b, run, msg).then(() => reload(), () => {});
     }));
     onSubmit(p, '#f-user', f => api.do('updateUser', uid, { ...f, created_at: f.created_at ? new Date(f.created_at).toISOString() : null }), 'Account saved');
