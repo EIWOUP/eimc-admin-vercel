@@ -1,11 +1,12 @@
 /* Shared PostgreSQL pool for the admin /api functions.
    Same database as eimc.vercel.app: whatever is changed here is what the
-   live site reads. DATABASE_URL comes from Vercel (Neon integration) or
+   live site reads. EIMC_DATABASE_URL is our own server and wins when set; without it
+   DATABASE_URL is used, from Vercel (Neon integration, the way back) or
    from .env.local when testing on this PC. Files starting with "_" are not routes. */
 import pg from 'pg';
 import { current } from './_ctx.js';
 
-const raw = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+const raw = process.env.EIMC_DATABASE_URL || process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
 const local = !raw || /@(localhost|127\.0\.0\.1)[:/]/.test(raw);
 
 // SSL is set explicitly below (full certificate check), so drop the URL's ssl params.

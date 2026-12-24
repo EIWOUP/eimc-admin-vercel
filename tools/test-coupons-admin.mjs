@@ -26,7 +26,7 @@ const IP = `10.79.${1 + Math.floor(Math.random() * 250)}.${1 + Math.floor(Math.r
 const PORT = 4100 + Math.floor(Math.random() * 800);
 const BASE = `http://localhost:${PORT}`;
 const server = spawn(process.execPath, [path.join(root, 'tools', 'dev-server.mjs')], {
-  env: { ...process.env, PORT: String(PORT), ADMIN_SECRET: ADMIN.secret, EIMC_BROKER_KEY: rnd(40), RELAY_URL: '' },
+  env: { ...process.env, EIMC_DATABASE_URL: process.env.TEST_APP_DATABASE_URL || DB, PORT: String(PORT), ADMIN_SECRET: ADMIN.secret, EIMC_BROKER_KEY: rnd(40), RELAY_URL: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let log = '';

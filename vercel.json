@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": false,
   "trailingSlash": false,
-  "regions": ["sin1"],
+  "regions": ["syd1"],
   "headers": [
     {
       "source": "/api/(.*)",
