@@ -202,6 +202,29 @@ const actions = {
     await audit(null, null, 'admin.email_verify.switch', { on: v });
     return { on: v };
   },
+  /* the web terminal's button on the website (DB 21): off, only the listed testers, or everyone with access */
+  async webTerminalSet([mode]) {
+    mode = pick(mode, ['off', 'testers', 'everyone'], 'choice');
+    await q(`UPDATE app_policy SET web_terminal = $1, updated_at = now()`, [mode]);
+    await audit(null, null, 'admin.web_terminal.set', { mode });
+    return { mode };
+  },
+  async webTesterAdd([who]) {
+    who = str(who, 254);
+    if (!who) throw new UserError('Write the client ID or the email of the customer.');
+    const u = await one(`SELECT id, full_name FROM users WHERE role = 'customer' AND status <> 'deleted'
+                            AND (upper(client_id::text) = upper($1) OR lower(email) = lower($1))`, [who]);
+    if (!u) throw new UserError('No customer has that client ID or email.');
+    const r = await one(`INSERT INTO web_testers (user_id) VALUES ($1) ON CONFLICT DO NOTHING RETURNING user_id`, [u.id]);
+    if (!r) throw new UserError(`${u.full_name} is already a tester.`);
+    await audit(null, u.id, 'admin.web_tester.added', null);
+    return { name: u.full_name };
+  },
+  async webTesterRemove([uid]) {
+    uid = id(uid);
+    await q(`DELETE FROM web_testers WHERE user_id = $1`, [uid]);
+    await audit(null, uid, 'admin.web_tester.removed', null);
+  },
   // proves the Gmail settings work: one email to the admin who presses the button
   async mailTest([to]) {
     const me = current()?.admin;
@@ -1208,7 +1231,7 @@ const SNAP = {
   ideaSave: row('feature_requests'), ideaDelete: row('feature_requests'), noteDelete: row('notifications'), noteRead: row('notifications'),
   planSave: row('plans', 'code'), releaseSave: row('app_releases'), releaseDelete: row('app_releases'),
   noticeSave: row('announcements'), noticeEnd: row('announcements'), noticeDelete: row('announcements'),
-  policySave: single('app_policy'), relaySwitch: single('app_policy'), relayDeep: single('app_policy'),
+  policySave: single('app_policy'), webTerminalSet: single('app_policy'), relaySwitch: single('app_policy'), relayDeep: single('app_policy'),
   serviceSave: single('service_status'), houseToken: single('house_broker'), houseTokenClear: single('house_broker'),
   adminStatus: row('admin_accounts'),
   couponSave: row('coupons'), couponToggle: row('coupons'), couponArchive: row('coupons'), couponDelete: row('coupons'),
@@ -1222,7 +1245,7 @@ const LABEL = {
   ideaSave: a => `idea ${a[0] ?? 'new'}`, ideaDelete: a => `idea ${a[0]}`, planSave: a => `plan ${a[0]}`, planFeature: a => `plan ${a[0]}`,
   releaseSave: a => `release ${a[0] ?? 'new'}`, releaseDelete: a => `release ${a[0]}`, noticeSave: a => `notice ${a[0] ?? 'new'}`,
   noticeEnd: a => `notice ${a[0]}`, noticeDelete: a => `notice ${a[0]}`, rowSave: a => `table ${a[0]}`, rowDelete: a => `table ${a[0]}`,
-  policySave: () => 'version policy', relaySwitch: () => 'live data switch', relayDeep: () => '200-level list', serviceSave: () => 'service status',
+  policySave: () => 'version policy', webTerminalSet: () => 'web terminal switch', webTesterAdd: a => `web tester ${a[0]}`, webTesterRemove: a => `web tester ${a[0]}`, relaySwitch: () => 'live data switch', relayDeep: () => '200-level list', serviceSave: () => 'service status',
   houseToken: () => 'house data account', houseTokenClear: () => 'house data account', notify: a => `message to ${typeof a[0] === 'string' ? a[0] : 'picked people'}`,
   relayKick: () => 'relay connections', relayRestart: () => 'relay data link', relayAlertAck: a => `relay alert ${a[0]}`,
   adminSessionEnd: a => `admin session ${a[0]}`, adminSignOutAll: a => `admin account ${a[0]}`, adminStatus: a => `admin account ${a[0]}`,

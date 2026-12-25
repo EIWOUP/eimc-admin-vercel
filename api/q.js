@@ -373,7 +373,11 @@ async function search(term) {
 /* ════════════════════════════════════════════════ terminal: releases, cutoff, status, notices (DB 08) */
 const ACTIVE_PC = `NOT d.revoked AND NOT d.blocked`;
 async function access() {
-  const [policy, service, releases, notices, versions, events, totals, plans] = await Promise.all([
+  const [webTesters, policy, service, releases, notices, versions, events, totals, plans] = await Promise.all([
+    // DB 21; the plan's end tells whether a tester really gets in
+    many(`SELECT t.user_id, t.added_at, u.full_name, u.client_id, eimc.access_until(s) AS access_until
+            FROM web_testers t JOIN users u ON u.id = t.user_id LEFT JOIN subscriptions s ON s.user_id = u.id AND s.is_current
+           ORDER BY t.added_at DESC`),
     one(`SELECT * FROM app_policy`),
     one(`SELECT * FROM service_status`),
     many(`SELECT * FROM app_releases ORDER BY eimc.version_key(version) DESC, released_at DESC`),
@@ -396,7 +400,7 @@ async function access() {
                 (SELECT count(*) FROM licence_events WHERE event IN ('activate','refresh') AND at > now() - interval '24 hours')::int AS checks_24h`),
     many(`SELECT code, name FROM plans ORDER BY sort_order`),
   ]);
-  return { policy, service, releases, notices, versions, events, totals, plans, email: await emailStats() };
+  return { webTesters, policy, service, releases, notices, versions, events, totals, plans, email: await emailStats() };
 }
 
 /* email codes at a glance (DB 18): for Access and the Overview */
