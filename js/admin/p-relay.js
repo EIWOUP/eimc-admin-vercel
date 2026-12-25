@@ -352,7 +352,8 @@ function paintSockets(r) {
   const F = [['data', 'Charts'], ['quote', 'Quotes'], ['chain', 'Option chain']];
   const hitPct = f => (f && f.requests ? Math.round((Math.min(f.hits, f.requests) / f.requests) * 100) : null);
   const all = rest.requests ? Math.round(100 * (1 - (rest.dhan_calls || 0) / rest.requests)) : null;
-  put($('#rl-rest'), html`<div class="rl-rest">
+  const down = Object.entries(rest.down || {});
+  put($('#rl-rest'), html`${down.length ? html`<div class="nt warn" style="margin-bottom:16px">${icon('alert')}<span><b>EIMC-DATA is not answering for ${down.map(([k]) => (F.find(x => x[0] === k)?.[1] || k).toLowerCase()).join(' and ')}.</b> First seen ${ago(Math.min(...down.map(([, v]) => v.since)) * 1000)}. ${rest.holiday ? 'Today is a market holiday, so this is normal: customers are told so, or see the closing numbers.' : 'The relay tries again by itself.'}</span></div>` : ''}<div class="rl-rest">
       <div class="rl-ring" style="--p:${all == null ? 0 : Math.max(0, all)}"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="34" pathLength="100" class="tr"/><circle cx="40" cy="40" r="34" pathLength="100" class="va"/></svg><div><b>${all == null ? '—' : `${Math.max(0, all)}%`}</b><span>never reached EIMC-DATA</span></div></div>
       <div class="rl-fams">${F.map(([k, l]) => { const f = fam[k] || {}, h = hitPct(f); return html`<div><span>${l}</span><b>${num(f.requests || 0)}</b><small>${h == null ? 'no requests yet' : `${h}% shared or cached · ${num(f.dhan || 0)} to EIMC-DATA`}</small></div>`; })}
         <div><span>EIMC-DATA answers in</span><b>${ms(rest.dhan_ms?.p50)}</b><small>p95 ${ms(rest.dhan_ms?.p95)} · ${num(rest.dhan_429 || 0)} rate-limited · queue ${Math.max(...Object.values(rest.backlog_s || { a: 0 }))} s</small></div></div></div>`);
