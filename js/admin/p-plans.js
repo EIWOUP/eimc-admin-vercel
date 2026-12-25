@@ -17,7 +17,7 @@ export async function render(root) {
       <div class="fld"><label>Name</label><input name="name" value="${p.name}" required></div>
       <div class="fld"><label>Code</label><input value="${p.code}" readonly></div>
       <div class="fld"><label>₹ / month</label><input name="price_monthly" type="number" min="0" step="1" value="${p.price_monthly}"></div>
-      <div class="fld"><label>PCs</label><input name="max_devices" type="number" min="1" max="50" value="${p.max_devices}"></div>
+      <div class="fld"><label>Devices</label><input name="max_devices" type="number" min="1" max="50" value="${p.max_devices}"></div>
       <div class="fld"><label>Order</label><input name="sort_order" type="number" value="${p.sort_order}"></div>
       <div class="fld wide"><label>Description</label><input name="description" value="${p.description || ''}"></div>
     </div>
@@ -56,7 +56,7 @@ export function mounted(view, ctx) {
     const r = await modal({ title: 'New plan', text: 'It starts hidden (not on sale). Turn it on once it is ready.',
       body: html`<div class="form-g"><div class="fld"><label>Code</label><input name="code" placeholder="e.g. pro_plus" required pattern="[a-z][a-z0-9_]+"></div><div class="fld"><label>Name</label><input name="name" required></div>
         <div class="fld"><label>₹ / month</label><input name="price_monthly" type="number" min="0" value="0"></div>
-        <div class="fld"><label>PCs</label><input name="max_devices" type="number" min="1" value="1"></div><div class="fld"><label>Description</label><input name="description"></div></div>`,
+        <div class="fld"><label>Devices</label><input name="max_devices" type="number" min="1" value="1"></div><div class="fld"><label>Description</label><input name="description"></div></div>`,
       actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Create plan', submit: true, cls: 'btn-gold' }],
       submit: f => api.do('planCreate', f) });
     if (r) { toast('Plan created'); ctx.nav('#/plans'); location.reload(); }

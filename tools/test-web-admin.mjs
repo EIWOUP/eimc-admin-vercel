@@ -7,6 +7,7 @@
 // It starts its own dev server with a throwaway admin account and NO mail server (outbox mode),
 // so nothing is emailed: codes are only written to the server log.
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,8 +26,12 @@ const ADMIN = { id: '', password: rnd(18), secret: rnd(32) };
 const IP = `10.78.${1 + Math.floor(Math.random() * 250)}.${1 + Math.floor(Math.random() * 250)}`;
 const PORT = 4100 + Math.floor(Math.random() * 800);
 const BASE = `http://localhost:${PORT}`;
+// stands in for https://eimc-terminal.vercel.app
+let health = { status: 200, body: '{"ok": true}' };
+const front = http.createServer((q, s) => { s.statusCode = health.status; s.end(q.url === '/healthz' ? health.body : 'no'); });
+await new Promise(r => front.listen(0, '127.0.0.1', r));
 const server = spawn(process.execPath, [path.join(root, 'tools', 'dev-server.mjs')], {
-  env: { ...process.env, EIMC_DATABASE_URL: process.env.TEST_APP_DATABASE_URL || DB, PORT: String(PORT), ADMIN_SECRET: ADMIN.secret, EIMC_BROKER_KEY: rnd(40), RELAY_URL: '',
+  env: { ...process.env, EIMC_DATABASE_URL: process.env.TEST_APP_DATABASE_URL || DB, PORT: String(PORT), ADMIN_SECRET: ADMIN.secret, EIMC_BROKER_KEY: rnd(40), RELAY_URL: '', WEB_TERMINAL_URL: `http://127.0.0.1:${front.address().port}`,
          EMAIL_CODE_SECRET: rnd(32), SMTP_HOST: '', SMTP_USER: '', SMTP_PASS: '', RESEND_API_KEY: '', VERCEL: '' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -85,9 +90,49 @@ async function main() {
   ok(!r.json.webTesters.some(t => String(t.user_id) === String(made[0].id)), 'remove a tester');
   const seen = await sql(`SELECT action FROM eimc.audit_log WHERE action LIKE 'admin.web_%' ORDER BY id DESC LIMIT 10`);
   ok(['admin.web_terminal.set', 'admin.web_tester.added', 'admin.web_tester.removed'].every(a => seen.some(s => s.action === a)), 'every change is in the audit trail');
+
+  // ---- browsers and Windows apart (DB 22)
+  const dev = (u, os, v, seen = '0 min') => sql(`INSERT INTO eimc.devices (user_id, device_hash, label, os, app_version, last_seen) VALUES ($1, $2, $3, $3, $4, now() - $5::interval) RETURNING id`,
+    [u.id, crypto.randomBytes(32).toString('hex'), os, v, seen]).then(x => x[0].id);
+  const before = (await get('web')).json, cut0 = (await get('cutoff', { version: '1.25.0.5' })).json, ov0 = (await get('overview')).json.k, ac0 = (await get('access')).json;
+  const phone = await dev(made[0], 'iPhone (web)', '1.25.0.1'), pc = await dev(made[1], 'Windows 11', '1.25.0.1');
+  await dev(made[1], 'Server', '1.25.0.1');
+  await sql(`INSERT INTO eimc.licence_events (user_id, device_id, event, app_version) VALUES ($1, $2, 'activate', '1.25.0.1'), ($3, $4, 'activate', '1.25.0.1')`, [made[0].id, phone, made[1].id, pc]);
+  let w = (await get('web')).json;
+  ok(w.totals.browsers === before.totals.browsers + 1 && w.totals.pcs === before.totals.pcs + 1 && w.totals.web_users === before.totals.web_users + 1, 'totals: one browser and one PC more, the web server itself in neither');
+  ok(w.kinds.some(k => k.k === 'iPhone') && w.recent[0].user_id == made[0].id && !w.recent.some(x => x.user_id == made[1].id), 'browser list: the phone, by its system, and no PC');
+  const today = w.days.at(-1), was = before.days.at(-1);
+  ok(w.days.length === 30 && today.web === was.web + 1 && today.windows === was.windows + 1, 'customers per day, by what they used');
+  const us = (await get('users')).json, U = u => us.find(x => x.id == u.id);
+  ok(U(made[0]).browsers === 1 && U(made[0]).pcs === 0 && U(made[1]).pcs === 1 && U(made[1]).browsers === 0, 'customers list: who uses the browser and who uses Windows');
+  const cut = (await get('cutoff', { version: '1.25.0.5' })).json;
+  ok(cut.pcs === cut0.pcs + 1 && cut.accounts === cut0.accounts + 1, 'minimum version: warns about the PC, not about the browser');
+  const ov = (await get('overview')).json, ac = (await get('access')).json;
+  ok(ov.k.devices === ov0.devices + 1 && ov.k.browsers === ov0.browsers + 1 && ov.os.some(o => o.k === 'iPhone (web)') && !ov.os.some(o => o.k === 'Server'), 'overview: both counted apart, without the web server');
+  ok(ac.totals.browsers === ac0.totals.browsers + 1 && ac.versions.find(v => v.version === '1.25.0.1').pcs === (ac0.versions.find(v => v.version === '1.25.0.1')?.pcs || 0) + 1 && ac.events.some(e => e.kind === 'web'), 'releases & access: versions are the Windows app only, events say browser');
+  r = await get('user', { id: String(made[0].id) });
+  ok(r.json.licenceEvents[0].kind === 'web', "a customer's sign-ins say browser");
+
+  // ---- the server's health
+  ok(w.answers.ok === true && w.answers.ms >= 0 && !w.status, 'the address answers; no report yet');
+  await sql(`INSERT INTO eimc.web_status (at, data) VALUES (now() - interval '10 min', '{"online": 3, "busy24h": 2}')`);
+  w = (await get('web')).json;
+  ok(w.status.age >= 600 && w.status.age < 700 && w.status.data.online === 3, 'a report and how old it is');
+  health = { status: 502, body: 'Bad gateway' }; w = (await get('web')).json;
+  ok(w.answers.ok === false && /502/.test(w.answers.error), 'an error page is not "up"');
+  health = { status: 200, body: '<html>' }; w = (await get('web')).json;
+  ok(w.answers.ok === false, 'nor is any other page');
+  await new Promise(x => { front.close(x); front.closeAllConnections(); }); r = await get('web');
+  ok(r.status === 200 && r.json.answers.ok === false && r.json.totals, 'server gone: the page still opens and says so');
+
+  // ---- notices for one kind of terminal
+  for (const p of ['web', 'windows']) { r = await doA('noticeSave', null, { title: `QA ${tag} ${p}`, body: 'x', shown_on: p }); ok(r.status === 200, `a notice for ${p} only`); }
+  ok((await doA('noticeSave', null, { title: 'x', body: 'y', shown_on: 'fridge' })).status === 400, 'any other place is refused');
+  cookie = ''; ok((await get('web')).status === 401, 'the page needs an admin session');
   console.log(`\n${passed} checks passed`);
 }
 let code = 0;
 try { await main(); } catch (e) { console.error(e.message); console.error(log.slice(-600)); code = 1; }
+await sql(`DELETE FROM eimc.announcements WHERE title LIKE $1`, [`QA ${tag}%`]).catch(() => {}); await sql(`DELETE FROM eimc.web_status`).catch(() => {});
 for (const u of made) await sql(`DELETE FROM eimc.users WHERE id = $1`, [u.id]).catch(() => {});
 server.kill(); await db.end(); process.exit(code);

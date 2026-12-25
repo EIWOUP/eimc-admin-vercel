@@ -648,7 +648,7 @@ If you can read this, customers will get their 6-digit codes from **${process.en
     const title = str(d.title, 120), text = str(d.body, 2000);
     if (!title || !text) throw new UserError('A notice needs a title and a message.');
     const level = pick(d.level || 'info', ['info', 'warning', 'critical'], 'level');
-    const shown = pick(d.shown_on || 'both', ['site', 'terminal', 'both'], 'place');
+    const shown = pick(d.shown_on || 'both', ['site', 'terminal', 'both', 'web', 'windows'], 'place');
     const plan = nul(d.plan_code, 40);
     if (plan && !(await one(`SELECT 1 FROM plans WHERE code = $1`, [plan]))) throw new UserError('Unknown plan.');
     const starts = date(d.starts_at, 'Starts') || new Date().toISOString(), ends = date(d.ends_at, 'Ends');

@@ -13,6 +13,10 @@ import { codeHistory } from './_email.js';
 const TZ = 'Asia/Kolkata';
 const id = v => { const s = String(v ?? ''); if (!/^\d{1,18}$/.test(s)) throw new UserError('Bad id.'); return s; };
 
+/* a device `d`: windows | web (the web terminal, in a browser) | server (the web server itself). DB 22 */
+const KIND = `eimc.device_kind(d.os)`;
+const ACTIVE_PC = `NOT d.revoked AND NOT d.blocked`;
+
 /* ════════════════════════════════════════════════ overview: pure analysis */
 async function overview() {
   const [k, signups, revenue, logins, heat, plans, statuses, geo, os, versions, methods, expiring, risk, feed, ideas, funnel, tickets] = await Promise.all([
@@ -46,7 +50,8 @@ async function overview() {
         (SELECT count(*) FROM sessions WHERE NOT revoked AND expires_at > now()) AS live_sessions,
         (SELECT count(*) FROM sessions WHERE NOT revoked AND expires_at > now() AND last_used_at > now() - interval '15 minutes') AS online_now,
         (SELECT count(*) FROM support_tickets WHERE status NOT IN ('resolved','closed')) AS open_tickets,
-        (SELECT count(*) FROM devices WHERE NOT revoked) AS devices,
+        (SELECT count(*) FROM devices d WHERE NOT d.revoked AND ${KIND} = 'windows') AS devices,
+        (SELECT count(*) FROM devices d WHERE NOT d.revoked AND ${KIND} = 'web') AS browsers,
         (SELECT count(*) FROM licences WHERE NOT revoked) AS licences,
         (SELECT count(*) FROM feature_requests) AS ideas`),
 
@@ -89,8 +94,8 @@ async function overview() {
            WHERE s.is_current AND u.role = 'customer' GROUP BY 1 ORDER BY 2 DESC`),
     many(`SELECT coalesce(nullif(p.state, ''), 'Unknown') AS state, coalesce(nullif(p.city, ''), '—') AS city, count(*)::int AS n
             FROM users u LEFT JOIN user_profiles p ON p.user_id = u.id WHERE u.role = 'customer' GROUP BY 1, 2 ORDER BY 3 DESC, 1`),
-    many(`SELECT coalesce(nullif(os, ''), 'Unknown') AS k, count(*)::int AS n FROM devices WHERE NOT revoked GROUP BY 1 ORDER BY 2 DESC`),
-    many(`SELECT coalesce(nullif(app_version, ''), 'Unknown') AS k, count(*)::int AS n FROM devices WHERE NOT revoked GROUP BY 1 ORDER BY 2 DESC LIMIT 6`),
+    many(`SELECT coalesce(nullif(os, ''), 'Unknown') AS k, count(*)::int AS n FROM devices d WHERE NOT revoked AND ${KIND} <> 'server' GROUP BY 1 ORDER BY 2 DESC`),
+    many(`SELECT coalesce(nullif(app_version, ''), 'Unknown') AS k, count(*)::int AS n FROM devices d WHERE NOT revoked AND ${KIND} = 'windows' GROUP BY 1 ORDER BY 2 DESC LIMIT 6`),
     many(`SELECT CASE WHEN method_type = 'card' THEN coalesce(card_brand, 'card') ELSE method_type END AS k, count(*)::int AS n
             FROM payment_methods WHERE status <> 'removed' GROUP BY 1 ORDER BY 2 DESC`),
     many(`SELECT u.id, u.client_id, u.full_name, s.plan_code, s.status, s.billing_cycle, s.auto_renew, s.cancel_at_period_end,
@@ -152,7 +157,8 @@ async function users() {
         (SELECT coalesce(sum(total), 0) FROM orders o WHERE o.user_id = u.id AND o.status = 'paid') AS ltv,
         (SELECT count(*) FROM login_history h WHERE h.user_id = u.id AND h.success AND h.at > now() - interval '30 days')::int AS logins_30,
         (SELECT count(*) FROM login_history h WHERE h.user_id = u.id AND NOT h.success AND h.at > now() - interval '30 days')::int AS fails_30,
-        (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND NOT d.revoked)::int AS devices,
+        (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND NOT d.revoked AND ${KIND} = 'windows')::int AS pcs,
+        (SELECT count(*) FROM devices d WHERE d.user_id = u.id AND NOT d.revoked AND ${KIND} = 'web')::int AS browsers,
         (SELECT count(*) FROM support_tickets t WHERE t.user_id = u.id AND t.status NOT IN ('resolved','closed'))::int AS open_tickets,
         EXISTS (SELECT 1 FROM payment_methods pm WHERE pm.user_id = u.id AND pm.status = 'expired') AS card_expired,
         (SELECT max(last_used_at) FROM sessions x WHERE x.user_id = u.id) AS last_seen,
@@ -208,7 +214,7 @@ async function user(uid) {
                 (SELECT count(*) FROM login_history WHERE user_id = $1 AND success)::int AS logins,
                 (SELECT count(*) FROM login_history WHERE user_id = $1 AND NOT success)::int AS fails,
                 (SELECT count(*) FROM login_history WHERE user_id = $1 AND success AND at > now() - interval '30 days')::int AS logins_30`, [uid]),
-    many(`SELECT e.id, e.event, e.reason, e.app_version, host(e.ip) AS ip, e.at, d.label AS pc
+    many(`SELECT e.id, e.event, e.reason, e.app_version, host(e.ip) AS ip, e.at, d.label AS pc, ${KIND} AS kind
             FROM licence_events e LEFT JOIN devices d ON d.id = e.device_id WHERE e.user_id = $1 ORDER BY e.at DESC LIMIT 80`, [uid]),
   ]);
   const flags = await many(`SELECT signal, score, detail, last_at FROM eimc.abuse_flags() WHERE user_id = $1 ORDER BY last_at DESC`, [uid])
@@ -371,7 +377,6 @@ async function search(term) {
 }
 
 /* ════════════════════════════════════════════════ terminal: releases, cutoff, status, notices (DB 08) */
-const ACTIVE_PC = `NOT d.revoked AND NOT d.blocked`;
 async function access() {
   const [webTesters, policy, service, releases, notices, versions, events, totals, plans] = await Promise.all([
     // DB 21; the plan's end tells whether a tester really gets in
@@ -388,12 +393,13 @@ async function access() {
     many(`SELECT * FROM (
             SELECT coalesce(nullif(regexp_replace(d.app_version, '^[vV]', ''), ''), 'unknown') AS version,
                    count(*)::int AS pcs, count(DISTINCT d.user_id)::int AS accounts, max(d.last_seen) AS last_seen
-              FROM devices d WHERE ${ACTIVE_PC} GROUP BY 1) v
+              FROM devices d WHERE ${ACTIVE_PC} AND ${KIND} = 'windows' GROUP BY 1) v
            ORDER BY eimc.version_key(v.version) DESC`),
-    many(`SELECT e.id, e.event, e.reason, e.app_version, host(e.ip) AS ip, e.at, e.user_id, u.full_name, u.client_id, d.label AS pc
+    many(`SELECT e.id, e.event, e.reason, e.app_version, host(e.ip) AS ip, e.at, e.user_id, u.full_name, u.client_id, d.label AS pc, ${KIND} AS kind
             FROM licence_events e LEFT JOIN users u ON u.id = e.user_id LEFT JOIN devices d ON d.id = e.device_id
            ORDER BY e.at DESC LIMIT 100`),
-    one(`SELECT (SELECT count(*) FROM devices d WHERE ${ACTIVE_PC})::int AS pcs,
+    one(`SELECT (SELECT count(*) FROM devices d WHERE ${ACTIVE_PC} AND ${KIND} = 'windows')::int AS pcs,
+                (SELECT count(*) FROM devices d WHERE ${ACTIVE_PC} AND ${KIND} = 'web')::int AS browsers,
                 (SELECT count(*) FROM devices d WHERE d.blocked)::int AS blocked,
                 (SELECT count(DISTINCT t.device_id) FROM app_refresh_tokens t WHERE NOT t.revoked AND t.expires_at > now())::int AS signed_in,
                 (SELECT count(*) FROM licence_events WHERE event = 'denied' AND at > now() - interval '24 hours')::int AS denied_24h,
@@ -414,12 +420,50 @@ async function emailStats() {
   return { ...(r || {}), mail: mailMode(), from: process.env.MAIL_FROM || process.env.SMTP_USER || null };
 }
 
-/* who a new minimum version would lock out (PCs still in use, on builds older than v) */
+/* who a new minimum version would lock out (Windows apps still in use, on builds older than v; it does not apply to browsers) */
 async function cutoff(v) {
   if (!/^\d+(\.\d+){1,3}$/.test(String(v || ''))) throw new UserError('Use a version like 1.25.218.94');
   return one(`SELECT count(*)::int AS pcs, count(DISTINCT d.user_id)::int AS accounts,
                      count(*) FILTER (WHERE d.last_seen > now() - interval '7 days')::int AS recent
-                FROM devices d WHERE ${ACTIVE_PC} AND eimc.version_is_older(coalesce(d.app_version, '0'), $1)`, [v]);
+                FROM devices d WHERE ${ACTIVE_PC} AND ${KIND} = 'windows' AND eimc.version_is_older(coalesce(d.app_version, '0'), $1)`, [v]);
+}
+
+/* ════════════════════════════════════════════════ the web terminal: its server and who uses it (DB 22) */
+const WEB_URL = (process.env.WEB_TERMINAL_URL ?? 'https://eimc-terminal.vercel.app').replace(/\/+$/, '');
+/* is the public address answering, the whole way a customer takes; never throws */
+async function webAnswers() {
+  if (!WEB_URL) return { ok: null };
+  const t0 = Date.now();
+  try {
+    const r = await fetch(`${WEB_URL}/healthz`, { signal: AbortSignal.timeout(5000), cache: 'no-store' });
+    const ok = r.ok && (await r.json().catch(() => null))?.ok === true;
+    return { ok, ms: Date.now() - t0, error: ok ? null : `It answered ${r.status}.` };
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, error: e.name === 'TimeoutError' ? 'No answer within 5 s.' : 'It cannot be reached.' };
+  }
+}
+async function web() {
+  const [answers, status, policy, totals, kinds, days, recent] = await Promise.all([
+    webAnswers(),
+    one(`SELECT at, extract(epoch FROM now() - at)::int AS age, data FROM web_status`),
+    one(`SELECT web_terminal, (SELECT count(*) FROM web_testers)::int AS testers FROM app_policy`),
+    one(`SELECT count(*) FILTER (WHERE k = 'web')::int AS browsers, count(DISTINCT user_id) FILTER (WHERE k = 'web')::int AS web_users,
+                count(*) FILTER (WHERE k = 'windows')::int AS pcs, count(DISTINCT user_id) FILTER (WHERE k = 'windows')::int AS pc_users,
+                count(DISTINCT user_id) FILTER (WHERE k = 'web' AND last_seen > now() - interval '7 days')::int AS web_week,
+                count(DISTINCT user_id) FILTER (WHERE k = 'windows' AND last_seen > now() - interval '7 days')::int AS pc_week
+           FROM (SELECT d.user_id, d.last_seen, ${KIND} AS k FROM devices d WHERE ${ACTIVE_PC}) x`),
+    many(`SELECT replace(d.os, ' (web)', '') AS k, count(*)::int AS n FROM devices d WHERE ${ACTIVE_PC} AND ${KIND} = 'web' GROUP BY 1 ORDER BY 2 DESC, 1`),
+    many(`WITH g AS (SELECT generate_series((now() AT TIME ZONE $1)::date - 29, (now() AT TIME ZONE $1)::date, '1 day')::date AS day),
+               e AS (SELECT (e.at AT TIME ZONE $1)::date AS day, e.user_id, eimc.device_kind(coalesce(d.os, e.details->>'os')) AS k
+                       FROM licence_events e LEFT JOIN devices d ON d.id = e.device_id
+                      WHERE e.event IN ('activate', 'refresh') AND e.at > now() - interval '31 days')
+          SELECT g.day::text AS day, count(DISTINCT e.user_id) FILTER (WHERE e.k = 'web')::int AS web,
+                 count(DISTINCT e.user_id) FILTER (WHERE e.k = 'windows')::int AS windows
+            FROM g LEFT JOIN e ON e.day = g.day GROUP BY g.day ORDER BY g.day`, [TZ]),
+    many(`SELECT d.id, d.user_id, u.full_name, u.client_id, d.label, d.os, host(d.last_ip) AS ip, d.first_seen, d.last_seen, d.revoked, d.blocked
+            FROM devices d JOIN users u ON u.id = d.user_id WHERE ${KIND} = 'web' ORDER BY d.last_seen DESC LIMIT 100`),
+  ]);
+  return { url: WEB_URL, answers, status, policy, totals, kinds, days, recent, at: new Date().toISOString() };
 }
 
 /* the house Dhan account the relay streams from; the token itself is never sent to the browser */
@@ -757,6 +801,7 @@ const VIEWS = {
   access: () => access(),
   cutoff: qs => cutoff(qs.version),
   market: () => market(),
+  web: () => web(),
   relay: () => relayLive(),
   relayHistory: qs => relayHistory(qs.range),
   abuse: () => abuse(),

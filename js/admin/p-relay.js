@@ -29,8 +29,8 @@ const STATE = { connected: 'ok', connecting: 'info', reconnecting: 'warn', error
 const REASON = {
   CLOSED: 'Closed the app or lost network', SLOW: 'Too slow, reconnected', REPLACED: 'Same PC connected again', ADMIN: 'Reconnected by you',
   RELAY_OFF: 'Live data switched off', SERVICE_DOWN: 'Service down', LICENCE_EXPIRED: 'Licence expired', EXPIRED: 'Subscription ended',
-  NO_LIVE_DATA: 'Plan without live data', UPDATE_REQUIRED: 'Update required', BANNED: 'Account blocked', DEVICE_BLOCKED: 'PC blocked',
-  DEVICE_REVOKED: 'PC signed out', DEVICE_UNKNOWN: 'Unknown PC', UNKNOWN_USER: 'Unknown account', NO_LICENCE: 'No licence',
+  NO_LIVE_DATA: 'Plan without live data', UPDATE_REQUIRED: 'Update required', BANNED: 'Account blocked', DEVICE_BLOCKED: 'Device blocked',
+  DEVICE_REVOKED: 'Device signed out', DEVICE_UNKNOWN: 'Unknown device', UNKNOWN_USER: 'Unknown account', NO_LICENCE: 'No licence',
 };
 const reason = r => REASON[r] || (r?.startsWith('RENEW_') ? 'Licence renewal refused' : r?.startsWith('RELAY_') ? `Closed by relay (${r.slice(6)})` : r || '—');
 

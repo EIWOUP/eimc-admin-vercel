@@ -74,7 +74,7 @@ export async function render(root, ctx) {
   <div class="g g4">
     ${kpi({ label: 'Sign-ins, 24 h', ic: 'check', value: k.logins_24h, sub: html`<span>${num(k.active_7d)} people active this week</span>`, sp: loginsPerDay, color: 'var(--c2)', href: '#/activity' })}
     ${kpi({ label: 'Failed sign-ins, 24 h', ic: 'shield', value: k.fails_24h, tone: k.fails_24h ? 'var(--red-t)' : '', sub: html`<span>${num(k.live_sessions)} live sessions</span>`, sp: d.logins.map(x => x.bad), color: 'var(--red)', href: '#/activity' })}
-    ${kpi({ label: 'Terminals', ic: 'monitor', value: k.devices, sub: html`<span>on ${num(k.licences)} active licences</span>`, href: '#/db/devices' })}
+    ${kpi({ label: 'Devices', ic: 'monitor', value: k.devices + k.browsers, sub: html`<span>${num(k.devices)} Windows · ${num(k.browsers)} in a browser</span>`, href: '#/web' })}
     ${kpi({ label: 'Failed payments, 30 d', ic: 'card', value: k.failed_30, tone: k.failed_30 ? 'var(--heat-t)' : '', sub: html`<span>${num(k.paid_orders)} paid orders all-time</span>`, sp: d.revenue.map(x => x.failed), color: 'var(--heat)', href: '#/orders' })}
   </div>
   ${d.email && (d.email.waiting || d.email.failed_24h) ? html`<div class="nt ${d.email.failed_24h ? 'warn' : ''} mt20">${icon('mail')}<span>
@@ -108,7 +108,7 @@ export async function render(root, ctx) {
   </div>
 
   <div class="g g3">
-    <div class="card lit"><div class="card-h"><h2>Terminals by OS</h2></div><div id="ch-os"></div><hr class="sep"><div class="card-h" style="margin-bottom:12px"><h2>App versions</h2></div><div id="ch-ver"></div></div>
+    <div class="card lit"><div class="card-h"><h2>Devices by system</h2></div><div id="ch-os"></div><hr class="sep"><div class="card-h" style="margin-bottom:12px"><h2>Windows app versions</h2></div><div id="ch-ver"></div></div>
     <div class="card lit"><div class="card-h"><h2>Saved payment methods</h2></div><div id="ch-pm"></div></div>
     <div class="card lit"><div class="card-h"><h2>${icon('bulb')} Most wanted ideas</h2><div class="r"><a class="tlink sm" href="#/ideas">All ideas</a></div></div>
       <div class="ls">${d.ideas.map(i => html`<a class="ls-i" href="#/ideas"><span class="feed-ic k-admin" style="width:34px;height:34px">${icon('bulb')}</span><span><b>${i.title}</b><small>${i.tag} · ${cap(i.status)}</small></span><span><b style="font-size:15px">${num(i.votes)}</b><span class="mini">votes</span></span></a>`)}</div></div>
@@ -160,7 +160,7 @@ export function mounted(view, ctx) {
   const states = {};
   d.geo.forEach(g => { states[g.state] = (states[g.state] || 0) + g.n; });
   barList(q('#ch-geo'), Object.entries(states).sort((a, b) => b[1] - a[1]).slice(0, 7).map(([s, n]) => ({ label: s, value: n })), { color: 'var(--c1)' });
-  barList(q('#ch-os'), d.os.map(o => ({ label: o.k, value: o.n })), { color: 'var(--c4)' });
+  barList(q('#ch-os'), d.os.map(o => ({ label: o.k.replace(' (web)', ', browser'), value: o.n })), { color: 'var(--c4)' });
   barList(q('#ch-ver'), d.versions.map(o => ({ label: o.k, value: o.n })), { color: 'var(--c2)' });
   const pmc = { visa: 'var(--c1)', mastercard: 'var(--c3)', rupay: 'var(--c2)', amex: 'var(--c4)', upi: 'var(--cyan)', netbanking: 'var(--ash)' };
   donut(q('#ch-pm'), { parts: d.methods.map(m => ({ label: m.k === 'upi' ? 'UPI' : cap(m.k), value: m.n, color: pmc[m.k] || 'var(--ash)' })), sub: 'saved' });

@@ -19,17 +19,17 @@ export const SIGNALS = {
     what: 'A licence issued to one PC was presented from a different PC, 3+ times in 30 days.',
     fix: 'Often a copied app-data folder: sign out all terminals.' },
   many_places: { label: 'Many networks', lvl: 'warn', strength: 'Weak',
-    what: 'Active from 5+ different networks in one day (addresses grouped per /24 or /64, so a phone changing address is not counted).',
+    what: 'Active from many different networks in one day: 5+ on the Windows app, 15+ in a browser, because a phone changes network all day.',
     fix: 'Travel and mobile data can do this. Act only if “Licence copied” shows too.' },
   pc_churn: { label: 'Seat passed around', lvl: 'warn', strength: 'Medium',
-    what: 'Signed in on more than 3× its PC allowance within 30 days: one seat rotated between people.',
-    fix: 'Ask the customer; block PCs that are not theirs, or lower the PC limit.' },
-  shared_pc: { label: 'PC on several accounts', lvl: 'info', strength: 'Weak',
-    what: 'The same PC is signed in to two or more accounts. Common with trial farming (a new account for each free trial).',
-    fix: 'Family PCs are legitimate. If the accounts are throwaway trials, suspend them.' },
+    what: 'Many new devices within 30 days for one plan: more than 3× its places on Windows, or more than 10× in browsers (clearing a browser makes it a new device).',
+    fix: 'Ask the customer; block devices that are not theirs, or lower the device limit.' },
+  shared_pc: { label: 'Device on several accounts', lvl: 'info', strength: 'Weak',
+    what: 'The same PC or browser is signed in to two or more accounts. Common with trial farming (a new account for each free trial).',
+    fix: 'Family devices are legitimate. If the accounts are throwaway trials, suspend them.' },
   signup_burst: { label: 'Sign-up burst', lvl: 'info', strength: 'Weak',
     what: '4+ accounts signed up from one address within 30 days.',
-    fix: 'Offices and hostels share addresses. Check whether the accounts look like the same person.' },
+    fix: 'Offices, hostels and mobile networks share addresses. Check whether the accounts look like the same person.' },
   code_flood: { label: 'Code flood', lvl: 'warn', strength: 'Medium',
     what: '8+ email codes asked for one account in 24 hours: someone hammering Resend, or a script.',
     fix: 'The code limits already stop it. If it keeps up, suspend the account.' },
@@ -42,9 +42,9 @@ function evidence(f) {
     case 'licence_copied': return `${d.times}× replaced${d.networks?.length ? ` · from ${d.networks.join(', ')}` : ''}`;
     case 'token_reuse': return `${d.times}× in 30 days`;
     case 'device_mismatch': return `${d.times}× in 30 days`;
-    case 'many_places': return `${d.networks} networks in 24 h${d.sample?.length ? ` · ${d.sample.join(', ')}` : ''}`;
-    case 'pc_churn': return `${d.pcs} PCs on a ${d.seats}-PC plan`;
-    case 'shared_pc': return `“${d.pc || 'PC'}” is on ${d.accounts} accounts`;
+    case 'many_places': return `${d.networks} networks in 24 h${d.browser ? ` (${d.browser} from a browser)` : ''}${d.sample?.length ? ` · ${d.sample.join(', ')}` : ''}`;
+    case 'pc_churn': return `${[d.pcs && `${d.pcs} PCs`, d.browsers && `${d.browsers} browsers`].filter(Boolean).join(' and ')} on a ${d.seats}-device plan`;
+    case 'shared_pc': return `“${d.pc || 'Device'}” is on ${d.accounts} accounts`;
     case 'signup_burst': return `${d.accounts} accounts from ${d.ip}`;
     case 'code_flood': return `${d.codes} codes in 24 h${d.networks?.length ? ` · from ${d.networks.join(', ')}` : ''}`;
     default: return JSON.stringify(d);
@@ -74,7 +74,7 @@ export async function render(root, ctx) {
   </div>
 
   <div class="card flush lit mt20"><div class="card-h" style="padding:20px 22px 0"><h2>Flagged accounts</h2><small>${num(users.length)} account${users.length === 1 ? '' : 's'} · newest evidence first within each strength</small></div>
-    <div class="dt-w"><table class="tbl"><thead><tr><th>Account</th><th>Plan</th><th>Flags</th><th>Evidence</th><th>PCs</th><th>Last</th><th></th></tr></thead><tbody>
+    <div class="dt-w"><table class="tbl"><thead><tr><th>Account</th><th>Plan</th><th>Flags</th><th>Evidence</th><th>Devices</th><th>Last</th><th></th></tr></thead><tbody>
     ${users.length ? users.map(u => html`<tr>
       <td><a href="#/users/${u.user_id}"><b style="color:var(--bone)">${u.full_name}</b></a><small class="mono">${u.client_id}${u.user_status !== 'active' ? ` · ${u.user_status}` : ''}</small></td>
       <td>${u.plan_code ? html`${u.plan_code}<small>${u.sub_status || ''}</small>` : '—'}</td>
@@ -83,7 +83,7 @@ export async function render(root, ctx) {
       <td class="mono">${u.pcs} / ${u.max_devices ?? 1}</td>
       <td class="nw" title="${dtime(u.list[0].last_at)}">${ago(u.list.reduce((m, f) => (new Date(f.last_at) > new Date(m) ? f.last_at : m), u.list[0].last_at))}</td>
       <td class="r nw"><a class="btn btn-sm" href="#/users/${u.user_id}/licence">Open</a> <button type="button" class="btn btn-sm btn-quiet" data-review="${u.user_id}">${icon('check')}Reviewed</button></td>
-    </tr>`) : html`<tr><td colspan="7"><div class="empty-s">${icon('shield')}No flags. Every account looks like one person on their own PCs.</div></td></tr>`}
+    </tr>`) : html`<tr><td colspan="7"><div class="empty-s">${icon('shield')}No flags. Every account looks like one person on their own devices.</div></td></tr>`}
     </tbody></table></div></div>
 
   <div class="g g2 mt20">

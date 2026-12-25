@@ -10,6 +10,7 @@ const EV = { activate: 'ok', refresh: 'mute', signout: 'mute', denied: 'warn', r
 const EV_LABEL = { activate: 'Signed in', refresh: 'Checked', signout: 'Signed out', denied: 'Refused', relay_connect: 'Live data on', relay_drop: 'Live data off', token_reuse: 'Token reused' };
 const toIso = v => (v ? new Date(v).toISOString() : '');      // datetime-local is in the admin's own time zone
 const NONE = '0.0.0.0';
+const PLACES = [['both', 'Website + both terminals'], ['terminal', 'Both terminals'], ['windows', 'Windows app only'], ['web', 'Web terminal only'], ['site', 'Website only']];
 
 const tblCard = (title, extra, head, rows, empty = 'Nothing yet') => html`<div class="card flush lit mt20"><div class="card-h" style="padding:20px 22px 0">${title}${extra ? html`<div class="r">${extra}</div>` : ''}</div>
   <div class="dt-w"><table class="tbl"><thead><tr>${head.map(h => html`<th class="${h.startsWith('>') ? 'r' : ''}">${h.replace(/^>/, '')}</th>`)}</tr></thead>
@@ -30,14 +31,14 @@ export async function render(root, ctx) {
   <div class="g g4">
     ${kpi('download', 'Latest release', latest?.version || '—', latest ? (latest.download_url ? `released ${date(latest.released_at)}` : 'no download link yet') : 'none published')}
     ${kpi('lock', 'Minimum version', p.min_supported_version === NONE ? 'None' : p.min_supported_version, p.min_supported_version === NONE ? 'every build is allowed' : 'older builds are refused')}
-    ${kpi('monitor', 'PCs in use', t.pcs, `${num(t.signed_in)} signed in · ${num(t.blocked)} blocked`, true)}
+    ${kpi('monitor', 'Devices in use', t.pcs + t.browsers, `${num(t.pcs)} Windows · ${num(t.browsers)} in a browser`, true)}
     ${kpi('shield', 'Licence checks, 24 h', t.checks_24h, `${num(t.denied_24h)} refused`, true)}
   </div>
 
   <div class="g g2 mt20">
     <form class="card lit" id="f-policy" novalidate>
       <div class="card-h"><h2>${icon('lock')} Version cutoff</h2><small>updated ${ago(p.updated_at)}</small></div>
-      <div class="nt" style="margin-bottom:16px">${icon('info')}<span>Builds older than the minimum get <b>no licence</b> and are told to update; the relay drops them too. Use <b>${NONE}</b> to allow every build. The minimum can never be newer than the latest release.</span></div>
+      <div class="nt" style="margin-bottom:16px">${icon('info')}<span>Builds older than the minimum get <b>no licence</b> and are told to update; the relay drops them too. This is for the <b>Windows app only</b>: the browser version is always the newest. Use <b>${NONE}</b> to allow every build. The minimum can never be newer than the latest release.</span></div>
       <div class="form-g">
         <div class="fld"><label>Minimum version</label><input name="min_supported_version" class="mono" value="${p.min_supported_version}" required></div>
         <div class="fld"><label>Licence length (hours)</label><input name="licence_ttl_hours" type="number" min="1" max="168" value="${p.licence_ttl_hours}"></div>
@@ -83,7 +84,7 @@ export async function render(root, ctx) {
       <td class="r nw">${r.is_latest ? '' : html`<button type="button" class="btn btn-sm" data-rel-latest="${r.id}">Make latest</button> `}<button type="button" class="btn btn-sm btn-quiet" data-rel-edit="${r.id}" title="Edit">${icon('edit')}</button>${r.is_latest ? '' : html` <button type="button" class="btn btn-sm btn-quiet" data-rel-del="${r.id}" title="Delete">${icon('trash')}</button>`}</td></tr>`),
     'No releases yet')}
 
-  ${tblCard(html`<h2>Versions in use</h2><small>active PCs by the build they last reported</small>`, '', ['Version', '>PCs', '>Accounts', 'Last seen', 'State'],
+  ${tblCard(html`<h2>Versions in use</h2><small>the Windows app, by the build each PC last reported</small>`, '', ['Version', '>PCs', '>Accounts', 'Last seen', 'State'],
     D.versions.map(v => html`<tr><td class="mono"><b style="color:var(--bone)">${v.version}</b></td><td class="r mono">${num(v.pcs)}</td><td class="r mono">${num(v.accounts)}</td><td class="nw">${ago(v.last_seen)}</td>
       <td>${older(v.version) ? html`<span class="st-pill bad">Locked out</span>` : latest && v.version === latest.version ? html`<span class="st-pill ok">Latest</span>` : html`<span class="st-pill mute">Allowed</span>`}</td></tr>`),
     'No PCs have signed in yet')}
@@ -91,16 +92,16 @@ export async function render(root, ctx) {
   ${tblCard(html`<h2>Notices</h2><small>banners for everyone, or one plan</small>`, html`<button type="button" class="btn btn-sm btn-gold" data-note-new>${icon('plus')}New notice</button>`,
     ['Notice', 'Level', 'Shown on', 'For', 'From', 'Until', 'State', ''],
     D.notices.map(n => html`<tr><td style="max-width:360px"><b style="color:var(--bone)">${n.title}</b><small>${n.body}</small></td><td><span class="st-pill ${LVL[n.level]}">${cap(n.level)}</span></td>
-      <td>${n.shown_on === 'both' ? 'Site + terminal' : cap(n.shown_on)}</td><td>${n.plan_name || 'Everyone'}</td><td class="nw">${dtime(n.starts_at)}</td><td class="nw">${n.ends_at ? dtime(n.ends_at) : 'Until ended'}</td>
+      <td>${PLACES.find(x => x[0] === n.shown_on)?.[1] || cap(n.shown_on)}</td><td>${n.plan_name || 'Everyone'}</td><td class="nw">${dtime(n.starts_at)}</td><td class="nw">${n.ends_at ? dtime(n.ends_at) : 'Until ended'}</td>
       <td><span class="st-pill ${n.state === 'live' ? 'ok' : n.state === 'scheduled' ? 'info' : 'mute'}">${cap(n.state)}</span></td>
       <td class="r nw">${n.state !== 'ended' ? html`<button type="button" class="btn btn-sm" data-note-end="${n.id}">End now</button> ` : ''}<button type="button" class="btn btn-sm btn-quiet" data-note-edit="${n.id}" title="Edit">${icon('edit')}</button> <button type="button" class="btn btn-sm btn-quiet" data-note-del="${n.id}" title="Delete">${icon('trash')}</button></td></tr>`),
     'No notices')}
 
-  ${tblCard(html`<h2>Terminal sign-ins</h2><small>the last 100 licence events</small>`, '', ['When', 'Customer', 'Event', 'Reason', 'PC', 'Version', 'IP'],
+  ${tblCard(html`<h2>Terminal sign-ins</h2><small>the last 100 licence events</small>`, '', ['When', 'Customer', 'Event', 'Reason', 'Device', 'Version', 'IP'],
     D.events.map(e => html`<tr><td class="nw" title="${dtime(e.at)}">${ago(e.at)}</td>
       <td>${e.user_id ? html`<a href="#/users/${e.user_id}?tab=licence">${e.full_name || 'User ' + e.user_id}</a><small class="mono">${e.client_id || ''}</small>` : html`<span class="mini">unknown</span>`}</td>
       <td><span class="st-pill ${EV[e.event] || 'mute'}">${EV_LABEL[e.event] || e.event}</span></td><td class="mono"><small>${e.reason || ''}</small></td>
-      <td>${e.pc || '—'}</td><td class="mono">${e.app_version || '—'}</td><td class="mono">${e.ip || '—'}</td></tr>`),
+      <td>${e.pc || '—'}</td><td class="mono">${e.kind === 'web' ? html`<span class="mini">browser</span>` : e.app_version || '—'}</td><td class="mono">${e.ip || '—'}</td></tr>`),
     'No terminal has signed in yet')}`);
 }
 
@@ -133,7 +134,7 @@ function webCard() {
     <div class="nt" style="margin-bottom:16px">${icon('info')}<span><b>${WEB_SAYS[mode]}</b> This is the <b>Open Terminal</b> button in the website's top bar. It does not lock anyone out of the web terminal itself: that checks every sign-in and plan on its own.</span></div>
     <div class="seg-f" role="group" aria-label="Who sees the button">${WEB_MODES.map(([k, l]) => html`<button type="button" class="${k === mode ? 'on' : ''}" data-web-mode="${k}" aria-pressed="${k === mode ? 'true' : 'false'}">${l}</button>`)}</div>
     <hr class="sep">
-    <div class="card-h" style="margin-bottom:10px"><h2>Testers</h2><small>${num(rows.length)} listed</small></div>
+    <div class="card-h" style="margin-bottom:10px"><h2>Testers</h2><small>${num(rows.length)} listed</small><div class="r"><a class="tlink sm" href="#/web">Its server and visitors</a></div></div>
     ${rows.length ? rows.map(r => html`<div style="display:flex;align-items:center;gap:14px;padding:12px 0">
       <div style="flex:1;min-width:0"><a href="#/users/${r.user_id}"><b style="color:var(--bone)">${r.full_name}</b></a> <small class="mono">${r.client_id}</small>
         <div style="margin-top:7px">${r.access_until ? html`<span class="st-pill ok">Plan runs until ${date(r.access_until)}</span>` : html`<span class="st-pill bad">No running plan: sees no button</span>`}</div></div>
@@ -276,14 +277,14 @@ export function mounted(view) {
     <div class="fld wide"><label>Title</label><input name="title" maxlength="120" value="${n.title || ''}" required></div>
     <div class="fld wide"><label>Message</label><textarea name="body" rows="3" maxlength="2000" required>${n.body || ''}</textarea></div>
     <div class="fld"><label>Level</label><select name="level">${['info', 'warning', 'critical'].map(l => html`<option value="${l}" ${l === (n.level || 'info') ? 'selected' : ''}>${cap(l)}</option>`)}</select></div>
-    <div class="fld"><label>Shown on</label><select name="shown_on">${[['both', 'Site + terminal'], ['terminal', 'Terminal'], ['site', 'Website']].map(([v, l]) => html`<option value="${v}" ${v === (n.shown_on || 'both') ? 'selected' : ''}>${l}</option>`)}</select></div>
+    <div class="fld"><label>Shown on</label><select name="shown_on">${PLACES.map(([v, l]) => html`<option value="${v}" ${v === (n.shown_on || 'both') ? 'selected' : ''}>${l}</option>`)}</select></div>
     <div class="fld"><label>For</label><select name="plan_code"><option value="">Everyone</option>${D.plans.map(p => html`<option value="${p.code}" ${p.code === n.plan_code ? 'selected' : ''}>${p.name} plan only</option>`)}</select></div>
     <div class="fld"><label>From</label><input name="starts_at" type="datetime-local" value="${isoLocal(n.starts_at || new Date())}"></div>
     <div class="fld"><label>Until (blank = until ended)</label><input name="ends_at" type="datetime-local" value="${isoLocal(n.ends_at)}"></div>
   </div>`;
   const noteSubmit = id => f => { f.starts_at = toIso(f.starts_at); f.ends_at = toIso(f.ends_at); return api.do('noticeSave', id, f); };
   $('[data-note-new]', view).addEventListener('click', async () => {
-    const r = await modal({ title: 'New notice', text: 'A banner for everyone (or one plan) on the website, in the terminal, or both.', wide: true, body: noteForm(),
+    const r = await modal({ title: 'New notice', text: 'A notice for everyone, or one plan, in the place you choose.', wide: true, body: noteForm(),
       actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Publish', submit: true, cls: 'btn-gold' }], submit: noteSubmit(null) });
     if (r) { toast('Notice published'); again(); }
   });

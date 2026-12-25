@@ -59,6 +59,9 @@ export function ago(d) {
   const t = a < 45 ? 'just now' : a < 3600 ? `${Math.round(a / 60)}m` : a < 86400 ? `${Math.round(a / 3600)}h` : a < 86400 * 45 ? `${Math.round(a / 86400)}d` : a < 86400 * 400 ? `${Math.round(a / 86400 / 30)}mo` : `${(a / 86400 / 365).toFixed(1)}y`;
   return t === 'just now' ? t : f ? `in ${t}` : `${t} ago`;
 }
+/* what a device is, from the os it reports (DB 22 device_kind): the Windows app, a browser on the web terminal, or the web server itself */
+export const devKind = os => (/ \(web\)$/.test(os || '') ? 'web' : os === 'Server' ? 'server' : 'windows');
+export const kindPill = os => { const k = devKind(os); return html`<span class="st-pill ${k === 'web' ? 'info' : 'mute'}">${k === 'web' ? 'Browser' : k === 'server' ? 'Web server' : 'Windows app'}</span>`; };
 export const daysLeft = d => (d ? Math.ceil((new Date(d) - Date.now()) / 864e5) : null);
 export const initials = n => String(n || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
 export const hue = s => { let h = 0; for (const c of String(s)) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };

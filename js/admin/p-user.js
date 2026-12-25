@@ -1,14 +1,14 @@
 'use strict';
 /* One user: everything about them, and every lever to change it. */
 import { $, $$, api, html, put, raw, icon, num, inr, ago, date, dtime, dshort, isoLocal, avatar, subPill, planPill, userPill, orderPill, ticketPill,
-  health, healthColor, modal, toast, fail, act, confirmBox, copy, cap, daysLeft, countUp, lights } from './core.js';
+  health, healthColor, modal, toast, fail, act, confirmBox, copy, cap, daysLeft, countUp, lights, devKind, kindPill } from './core.js';
 import { barChart } from './charts.js';
 import { SIGNALS, flagPill } from './p-abuse.js';
 
 let D, uid, tab = 'overview', CTX;
 const LEV = { activate: 'ok', refresh: 'mute', signout: 'mute', denied: 'warn', relay_connect: 'info', relay_drop: 'mute', token_reuse: 'bad' };
 const LEV_LABEL = { activate: 'Signed in', refresh: 'Checked', signout: 'Signed out', denied: 'Refused', relay_connect: 'Live data on', relay_drop: 'Live data off', token_reuse: 'Token reused' };
-const TABS = [['overview', 'Overview'], ['profile', 'Profile'], ['plan', 'Subscription'], ['licence', 'Licence & PCs'], ['security', 'Sign-in & security'],
+const TABS = [['overview', 'Overview'], ['profile', 'Profile'], ['plan', 'Subscription'], ['licence', 'Licence & devices'], ['security', 'Sign-in & security'],
   ['billing', 'Orders & payments'], ['support', 'Support'], ['messages', 'Messages'], ['activity', 'Timeline']];
 
 export async function render(root, ctx) {
@@ -156,7 +156,7 @@ const PANES = {
     return html`<div class="g g4">
       <div class="card kpi"><div class="kpi-l">${icon('cash')}Paid in total</div><div class="kpi-v"><span data-count="${D.stats.ltv}" data-fmt="inr">0</span></div><div class="kpi-d"><span>${D.orders.filter(o => o.status === 'paid').length} paid orders · ${inr(D.stats.refunded)} refunded</span></div></div>
       <div class="card kpi"><div class="kpi-l">${icon('check')}Sign-ins, 30 d</div><div class="kpi-v"><span data-count="${D.stats.logins_30}">0</span></div><div class="kpi-d"><span>${num(D.stats.logins)} all-time · ${num(D.stats.fails)} failed</span></div></div>
-      <div class="card kpi"><div class="kpi-l">${icon('monitor')}Terminals</div><div class="kpi-v"><span data-count="${D.devices.filter(d => !d.revoked && !d.blocked).length}">0</span><small>/ ${D.licence?.max_devices ?? s?.seats ?? 1}</small></div><div class="kpi-d"><span>${D.sessions.filter(x => x.live).length} live sessions</span></div></div>
+      <div class="card kpi"><div class="kpi-l">${icon('monitor')}Devices</div><div class="kpi-v"><span data-count="${D.devices.filter(d => !d.revoked && !d.blocked).length}">0</span><small>/ ${D.licence?.max_devices ?? s?.seats ?? 1}</small></div><div class="kpi-d"><span>${D.sessions.filter(x => x.live).length} live sessions</span></div></div>
       <div class="card kpi"><div class="kpi-l">${icon('layers')}Plan</div><div class="kpi-v" style="font-size:1.5rem">${s ? `${s.plan_name} · ${s.billing_cycle}` : 'Free'}</div><div class="kpi-d"><span>${s ? `${inr(s.price)} · since ${date(s.started_at)}` : 'No subscription'}</span></div></div>
     </div>
     <div class="g g21">
@@ -231,7 +231,7 @@ const PANES = {
         <div class="fld"><label>Period start</label><input name="current_period_start" type="datetime-local" value="${isoLocal(s.current_period_start || new Date())}"></div>
         <div class="fld"><label>Period end (access until)</label><input name="current_period_end" type="datetime-local" value="${isoLocal(s.current_period_end || new Date(Date.now() + 30 * 864e5))}" required></div>
         <div class="fld"><label>Trial end</label><input name="trial_end" type="datetime-local" value="${isoLocal(s.trial_end)}"></div>
-        <div class="fld"><label>Seats / PCs</label><input name="seats" type="number" min="1" max="50" value="${s.seats ?? ''}"></div>
+        <div class="fld"><label>Seats / devices</label><input name="seats" type="number" min="1" max="50" value="${s.seats ?? ''}"></div>
         <div class="fld"><label>Next cycle</label><select name="next_cycle"><option value="">Same</option>${opts(['monthly'], s.next_cycle)}</select></div>
         <div class="fld"><label>Cancel reason</label><input name="cancel_reason" value="${s.cancel_reason || ''}"></div>
         <div class="fld"><label>Renewal</label><div style="display:flex;gap:18px;min-height:42px;align-items:center"><label class="chk"><input type="checkbox" name="auto_renew" ${s.auto_renew !== false ? 'checked' : ''}><span></span>Auto-renew</label><label class="chk"><input type="checkbox" name="cancel_at_period_end" ${s.cancel_at_period_end ? 'checked' : ''}><span></span>Ends at period end</label></div></div>
@@ -250,7 +250,7 @@ const PANES = {
     <div class="card glow lit ${D.flags?.length ? 'mt20' : ''}"><div class="card-h"><h2>${icon('key')} Licence key</h2>${l ? html`<small>issued ${date(l.issued_at)}${l.last_issued_at ? ` · re-issued ${date(l.last_issued_at)}` : ''}</small>` : ''}</div>
       ${l ? html`<div class="lkey"><span style="${l.revoked ? 'text-decoration:line-through;color:var(--ash)' : ''}">${l.licence_key}</span>${l.revoked ? html`<span class="st-pill bad">Revoked</span>` : html`<span class="st-pill ok">Active</span>`}<button type="button" class="btn btn-sm btn-quiet" data-copy="${l.licence_key}">${icon('copy')}Copy</button></div>
         <div class="form-g mt20">
-          <div class="fld"><label>Max PCs</label><input type="number" min="1" max="50" value="${l.max_devices}" data-l="devices"></div>
+          <div class="fld"><label>Max devices</label><input type="number" min="1" max="50" value="${l.max_devices}" data-l="devices"></div>
           <div class="fld"><label>App version</label><input value="${l.app_version}" data-l="version"></div>
           <div class="fld wide"><label>Licence key (edit to set your own)</label><input class="mono" value="${l.licence_key}" data-l="key" maxlength="19" style="text-transform:uppercase"></div>
         </div>
@@ -259,18 +259,18 @@ const PANES = {
           ${l.revoked ? html`<button type="button" class="btn" data-lic="restore">${icon('check')}Restore licence</button>` : html`<button type="button" class="btn btn-danger" data-lic="revoke">${icon('ban')}Revoke licence</button>`}</div>`
         : html`<div class="empty-s">${icon('key')}No licence yet<button type="button" class="btn btn-gold btn-sm" data-lic="issue">Issue a licence</button></div>`}
     </div>
-    ${tblCard(html`<h2>Terminals (PCs)</h2>`, '', ['PC', 'OS', 'Version', 'Last IP', 'First seen', 'Last seen', 'Signed in', 'State', ''],
-      D.devices.map(d => html`<tr><td><b style="color:var(--bone)">${d.label || 'PC'}</b>${d.other_accounts ? html`<small><span class="st-pill warn" title="The same PC is registered on other accounts">also on ${d.other_accounts} other account${d.other_accounts === 1 ? '' : 's'}</span></small>` : ''}</td>
-        <td>${d.os || '—'}</td><td class="mono">${d.app_version || '—'}</td><td class="mono">${d.last_ip || '—'}</td>
+    ${tblCard(html`<h2>Devices</h2><small>the Windows app and browsers, together, use the places</small>`, '', ['Device', 'Kind', 'System', 'Version', 'Last IP', 'First seen', 'Last seen', 'Signed in', 'State', ''],
+      D.devices.map(d => html`<tr><td><b style="color:var(--bone)">${d.label || 'Device'}</b>${d.other_accounts ? html`<small><span class="st-pill warn" title="The same device is registered on other accounts">also on ${d.other_accounts} other account${d.other_accounts === 1 ? '' : 's'}</span></small>` : ''}</td>
+        <td>${kindPill(d.os)}</td><td>${(d.os || '—').replace(' (web)', '')}</td><td class="mono">${devKind(d.os) === 'web' ? html`<span class="mini">newest</span>` : d.app_version || '—'}</td><td class="mono">${d.last_ip || '—'}</td>
         <td class="nw">${date(d.first_seen)}</td><td class="nw">${ago(d.last_seen)}</td><td>${d.signed_in ? html`<span class="st-pill ok">Yes</span>` : html`<span class="st-pill mute">No</span>`}</td>
         <td>${d.blocked ? html`<span class="st-pill bad" title="${d.blocked_reason || ''}">Blocked</span>` : d.revoked ? html`<span class="st-pill mute">Signed out</span>` : html`<span class="st-pill ok">Active</span>`}</td>
         <td class="r nw">${d.blocked ? html`<button type="button" class="btn btn-sm" data-dev="${d.id}" data-w="unblock">Unblock</button>`
-          : html`${d.revoked ? html`<button type="button" class="btn btn-sm" data-dev="${d.id}" data-w="restore" title="Give the slot back without a sign-in">Restore</button>` : html`<button type="button" class="btn btn-sm" data-dev="${d.id}" data-w="revoke" title="Signs the PC out and frees its slot">Sign out PC</button>`}
-            <button type="button" class="btn btn-sm btn-danger" data-dev="${d.id}" data-w="block" title="This PC can never use this account again">Block</button>`}
-          <button type="button" class="btn btn-sm btn-quiet" data-devedit="${d.id}" title="Edit">${icon('edit')}</button> <button type="button" class="btn btn-sm btn-quiet" data-dev="${d.id}" data-w="delete" title="Delete">${icon('trash')}</button></td></tr>`), 'No PCs yet')}
-    ${tblCard(html`<h2>Terminal sign-ins</h2><small>sign-ins, checks and refusals from EIMC Terminal</small>`, '', ['When', 'Event', 'Reason', 'PC', 'Version', 'IP'],
+          : html`${d.revoked ? html`<button type="button" class="btn btn-sm" data-dev="${d.id}" data-w="restore" title="Give the slot back without a sign-in">Restore</button>` : html`<button type="button" class="btn btn-sm" data-dev="${d.id}" data-w="revoke" title="Signs the device out and frees its place">Sign out</button>`}
+            <button type="button" class="btn btn-sm btn-danger" data-dev="${d.id}" data-w="block" title="This device can never use this account again">Block</button>`}
+          <button type="button" class="btn btn-sm btn-quiet" data-devedit="${d.id}" title="Edit">${icon('edit')}</button> <button type="button" class="btn btn-sm btn-quiet" data-dev="${d.id}" data-w="delete" title="Delete">${icon('trash')}</button></td></tr>`), 'No devices yet')}
+    ${tblCard(html`<h2>Terminal sign-ins</h2><small>sign-ins, checks and refusals, from the Windows app and the browser</small>`, '', ['When', 'Event', 'Reason', 'Device', 'Version', 'IP'],
       (D.licenceEvents || []).map(e => html`<tr><td class="nw" title="${dtime(e.at)}">${ago(e.at)}</td><td><span class="st-pill ${LEV[e.event] || 'mute'}">${LEV_LABEL[e.event] || e.event}</span></td>
-        <td class="mono"><small>${e.reason || ''}</small></td><td>${e.pc || '—'}</td><td class="mono">${e.app_version || '—'}</td><td class="mono">${e.ip || '—'}</td></tr>`),
+        <td class="mono"><small>${e.reason || ''}</small></td><td>${e.pc || '—'}</td><td class="mono">${e.kind === 'web' ? html`<span class="mini">browser</span>` : e.app_version || '—'}</td><td class="mono">${e.ip || '—'}</td></tr>`),
       'This customer has not used EIMC Terminal yet')}`;
   },
 
@@ -391,33 +391,34 @@ const WIRE = {
       const w = b.dataset.lic;
       if (w === 'revoke' && !await confirmBox('Revoke this licence?', 'Their terminal stops accepting the key on its next check.', { label: 'Revoke', danger: true })) return;
       if (w === 'regenerate' && !await confirmBox('Issue a new key?', 'The old key stops working. They need the new one to activate the terminal again.', { label: 'New key' })) return;
-      if (w === 'signout_all' && !await confirmBox('Sign out every terminal?', 'Each of their PCs must sign in again with the password. Their PC slots stay theirs.', { label: 'Sign out all', danger: true })) return;
+      if (w === 'signout_all' && !await confirmBox('Sign out every terminal?', 'Each of their devices, browsers too, must sign in again with the password. Their places stay theirs.', { label: 'Sign out all', danger: true })) return;
       act(b, () => api.do('licence', uid, w), r => (r?.key ? `New key ${r.key}` : w === 'signout_all' ? `Signed out (${r?.tokens ?? 0} sign-ins ended)` : 'Licence updated')).then(reload, () => {});
     }));
     $$('[data-l]', p).forEach(i => i.addEventListener('change', () => act(null, () => api.do('licence', uid, i.dataset.l,
       i.dataset.l === 'broker_since' && i.value ? new Date(i.value).toISOString() : i.value), 'Licence updated').then(reload, () => {})));
     $$('[data-devedit]', p).forEach(b => b.addEventListener('click', async () => {
       const d = D.devices.find(x => String(x.id) === b.dataset.devedit);
-      const r = await modal({ title: 'Edit PC', text: 'What they see under Licence & devices on their account page.',
+      const isWin = devKind(d.os) === 'windows';
+      const r = await modal({ title: 'Edit device', text: 'What they see under Licence & devices on their account page.',
         body: html`<div class="form-g"><div class="fld"><label>Name</label><input name="label" value="${d.label || ''}" required></div>
-          <div class="fld"><label>OS</label><input name="os" value="${d.os || ''}"></div><div class="fld"><label>App version</label><input name="app_version" value="${d.app_version || ''}"></div></div>`,
+          ${isWin ? html`<div class="fld"><label>System</label><input name="os" value="${d.os || ''}"></div><div class="fld"><label>App version</label><input name="app_version" value="${d.app_version || ''}"></div>` : ''}</div>`,
         actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Save', submit: true, cls: 'btn-gold' }],
-        submit: f => api.do('deviceEdit', d.id, f).then(() => true) });
-      if (r) { toast('PC saved'); reload(); }
+        submit: f => api.do('deviceEdit', d.id, isWin ? f : { ...f, os: d.os, app_version: d.app_version }).then(() => true) });
+      if (r) { toast('Device saved'); reload(); }
     }));
     $$('[data-dev]', p).forEach(b => b.addEventListener('click', async () => {
       const w = b.dataset.w;
-      if (w === 'delete' && !await confirmBox('Delete this PC?', 'The record is removed; the PC can register again.', { label: 'Delete', danger: true })) return;
+      if (w === 'delete' && !await confirmBox('Delete this device?', 'The record is removed; the device can register again.', { label: 'Delete', danger: true })) return;
       let reason;
       if (w === 'block') {
-        reason = await modal({ title: 'Block this PC?', danger: true,
+        reason = await modal({ title: 'Block this device?', danger: true,
           text: 'It is signed out now and can never use this account again, even with the right password. Unblock to undo.',
           body: html`<div class="form-g"><div class="fld wide"><label>Reason (only admins see it)</label><input name="reason" maxlength="200" placeholder="e.g. key shared with another person"></div></div>`,
-          actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Block PC', submit: true, cls: 'btn-danger' }],
+          actions: [{ label: 'Cancel', value: null, cls: 'btn-quiet' }, { label: 'Block device', submit: true, cls: 'btn-danger' }],
           submit: f => f.reason || '' });
         if (reason == null) return;
       }
-      const msg = { revoke: 'PC signed out', restore: 'PC restored', block: 'PC blocked', unblock: 'PC unblocked', delete: 'PC deleted' }[w] || 'PC updated';
+      const msg = { revoke: 'Device signed out', restore: 'Device restored', block: 'Device blocked', unblock: 'Device unblocked', delete: 'Device deleted' }[w] || 'Device updated';
       act(b, () => api.do('device', b.dataset.dev, w, reason), msg).then(reload, () => {});
     }));
   },

@@ -36,6 +36,8 @@ export function mounted(view, ctx) {
       { key: 'paying', label: 'Paying', test: u => ['active', 'past_due'].includes(u.sub_status) && u.billing_cycle !== 'trial' },
       { key: 'trial', label: 'Trial', test: u => u.sub_status === 'trialing' },
       { key: 'web', label: 'Website sign-ups', test: u => u.signup_source === 'website' },
+      { key: 'browser', label: 'Uses the browser', test: u => u.browsers > 0 },
+      { key: 'windows', label: 'Uses Windows', test: u => u.pcs > 0 },
       { key: 'code', label: 'Waiting for email code', test: u => !u.email_verified && u.status === 'active' },
       { key: 'risk', label: 'At risk', test: u => ['past_due', 'halted'].includes(u.sub_status) || health(u) < 45 },
       { key: 'churn', label: 'Churned', test: u => ['cancelled', 'expired'].includes(u.sub_status) },
@@ -53,12 +55,12 @@ export function mounted(view, ctx) {
       { label: 'Health', sort: u => health(u), render: u => healthBar(health(u)) },
       { label: 'Paid', r: true, sort: u => u.ltv, cls: 'mono', render: u => inr(u.ltv) },
       { label: 'Sign-ins 30 d', r: true, sort: u => u.logins_30, cls: 'mono', render: u => html`${num(u.logins_30)}${u.fails_30 ? html`<small style="color:var(--red-t)">${u.fails_30} failed</small>` : ''}` },
-      { label: 'Last seen', sort: u => +new Date(u.last_login_at || 0), cls: 'nw', render: u => html`${ago(u.last_login_at)}<small>${u.devices} PC${u.devices === 1 ? '' : 's'}${u.open_tickets ? ` · ${u.open_tickets} ticket${u.open_tickets > 1 ? 's' : ''}` : ''}</small>` },
+      { label: 'Last seen', sort: u => +new Date(u.last_login_at || 0), cls: 'nw', render: u => html`${ago(u.last_login_at)}<small>${[u.pcs && `${u.pcs} PC${u.pcs === 1 ? '' : 's'}`, u.browsers && `${u.browsers} browser${u.browsers === 1 ? '' : 's'}`].filter(Boolean).join(' · ') || 'no device'}${u.open_tickets ? ` · ${u.open_tickets} ticket${u.open_tickets > 1 ? 's' : ''}` : ''}</small>` },
       { label: 'Location', sort: u => u.city || '', render: u => html`${u.city || '—'}<small>${u.state || ''}</small>` },
     ],
     onRow: u => ctx.nav(`#/users/${u.id}`),
     csv: 'eimc-users',
-    csvCols: ['client_id', 'full_name', 'email', 'email_verified', 'phone', 'signup_source', 'status', 'role', 'plan_code', 'billing_cycle', 'sub_status', 'access_until', 'ltv', 'logins_30', 'last_login_at', 'city', 'state', 'created_at'],
+    csvCols: ['client_id', 'full_name', 'email', 'email_verified', 'phone', 'signup_source', 'status', 'role', 'plan_code', 'billing_cycle', 'sub_status', 'access_until', 'ltv', 'logins_30', 'last_login_at', 'pcs', 'browsers', 'city', 'state', 'created_at'],
     bulk: [
       { label: 'Email / push', icon: 'send', cls: 'btn-gold', run: rows => { sessionStorage.setItem('admin.msg.ids', JSON.stringify(rows.map(r => r.id))); ctx.nav('#/messages'); } },
       { label: 'Extend +30 d', icon: 'calendar', run: async (rows, b, clear) => {
