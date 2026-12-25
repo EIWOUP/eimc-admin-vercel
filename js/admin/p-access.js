@@ -121,26 +121,18 @@ async function again() {
 }
 
 /* the web terminal's button on the website (DB 21_web_terminal.sql) */
-const WEB_MODES = [['off', 'Off', 'mute'], ['testers', 'Testers', 'warn'], ['everyone', 'Everyone', 'ok']];
+const WEB_MODES = [['off', 'Off', 'mute'], ['everyone', 'On', 'ok']];
 const WEB_SAYS = {
   off: 'No customer sees the button.',
-  testers: 'Only the customers listed below see the button, while their plan or trial is running.',
   everyone: 'Every signed-in customer with a running plan or trial sees the button.',
 };
 function webCard() {
-  const mode = D.policy.web_terminal || 'off', m = WEB_MODES.find(x => x[0] === mode), rows = D.webTesters || [];
+  const mode = D.policy.web_terminal === 'everyone' ? 'everyone' : 'off', m = WEB_MODES.find(x => x[0] === mode);
   return html`<div class="card lit mt20" id="c-web">
     <div class="card-h"><h2>${icon('monitor')} Web terminal</h2><div class="r"><span class="st-pill ${m[2]}">${m[1]}</span></div></div>
     <div class="nt" style="margin-bottom:16px">${icon('info')}<span><b>${WEB_SAYS[mode]}</b> This is the <b>Open Terminal</b> button in the website's top bar. It does not lock anyone out of the web terminal itself: that checks every sign-in and plan on its own.</span></div>
     <div class="seg-f" role="group" aria-label="Who sees the button">${WEB_MODES.map(([k, l]) => html`<button type="button" class="${k === mode ? 'on' : ''}" data-web-mode="${k}" aria-pressed="${k === mode ? 'true' : 'false'}">${l}</button>`)}</div>
-    <hr class="sep">
-    <div class="card-h" style="margin-bottom:10px"><h2>Testers</h2><small>${num(rows.length)} listed</small><div class="r"><a class="tlink sm" href="#/web">Its server and visitors</a></div></div>
-    ${rows.length ? rows.map(r => html`<div style="display:flex;align-items:center;gap:14px;padding:12px 0">
-      <div style="flex:1;min-width:0"><a href="#/users/${r.user_id}"><b style="color:var(--bone)">${r.full_name}</b></a> <small class="mono">${r.client_id}</small>
-        <div style="margin-top:7px">${r.access_until ? html`<span class="st-pill ok">Plan runs until ${date(r.access_until)}</span>` : html`<span class="st-pill bad">No running plan: sees no button</span>`}</div></div>
-      <button type="button" class="btn btn-sm btn-quiet" data-web-del="${r.user_id}">Remove</button></div>`) : html`<div class="empty-s">No testers yet</div>`}
-    <form class="form-f" id="f-tester" novalidate><div class="fld" style="flex:1;min-width:0;max-width:340px"><input name="who" maxlength="254" autocomplete="off" placeholder="Client ID or email" aria-label="Client ID or email"></div>
-      <div class="btns"><button class="btn btn-sm btn-gold" type="submit">${icon('plus')}Add tester</button></div></form>
+    <div class="mt20"><a class="tlink sm" href="#/web">Its server and visitors</a></div>
   </div>`;
 }
 
@@ -171,14 +163,9 @@ export function mounted(view) {
   for (const b of $$('[data-web-mode]', view)) b.addEventListener('click', async () => {
     const mode = b.dataset.webMode;
     if (mode === (D.policy.web_terminal || 'off')) return;
-    if (mode === 'everyone' && !await confirmBox('Show the button to everyone?',
-      'Every customer with a running plan or trial sees Open Terminal in the top bar from their next page. You can switch it back at any time.', { label: 'Show to everyone' })) return;
+    if (mode === 'everyone' && !await confirmBox('Show the button to every customer?',
+      'Every customer with a running plan or trial sees Open Terminal in the top bar from their next page. You can switch it back at any time.', { label: 'Switch on' })) return;
     act(b, () => api.do('webTerminalSet', mode), WEB_SAYS[mode]).then(again, () => {});
-  });
-  for (const b of $$('[data-web-del]', view)) b.addEventListener('click', () => act(b, () => api.do('webTesterRemove', b.dataset.webDel), 'Tester removed').then(again, () => {}));
-  $('#f-tester', view).addEventListener('submit', e => {
-    e.preventDefault();
-    act(e.target.querySelector('[type=submit]'), () => api.do('webTesterAdd', e.target.who.value.trim()), r => `${r.name} is a tester now`).then(again, () => {});
   });
 
   /* email codes */

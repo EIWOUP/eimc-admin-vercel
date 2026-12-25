@@ -7,8 +7,9 @@ import { $, api, html, put, icon, num, ago, date, dtime, dshort, avatar, countUp
 import { barChart, barList } from './charts.js';
 
 let D, timer;
+const sees = p => MODE[p.web_terminal] || MODE.off;
 const LATE = 180;                                  // s without a report: something is wrong
-const MODE = { off: ['Off', 'mute', 'no customer sees the button'], testers: ['Testers', 'warn', 'only listed testers see the button'], everyone: ['Everyone', 'ok', 'every customer with a plan sees the button'] };
+const MODE = { off: ['Off', 'mute', 'no customer sees the button'], everyone: ['On', 'ok', 'every customer with a running plan or trial sees the button'] };
 const FEED = { connected: ['Connected', 'ok'], idle: ['Waiting for a viewer', 'mute'], waiting: ['Waiting for the market', 'mute'], connecting: ['Connecting', 'warn'], reconnecting: ['Reconnecting', 'warn'], error: ['Not connected', 'bad'] };
 
 const span = s => (s >= 172800 ? `${Math.floor(s / 86400)} days` : s >= 7200 ? `${Math.floor(s / 3600)} hours` : `${Math.max(1, Math.round(s / 60))} min`);
@@ -50,11 +51,11 @@ function top(d) {
         ${row('Saved sign-ins', old ? none : num(x.signedIn), old ? '' : 'browsers')}
         ${row('Asked too fast, 1 h', old ? none : num(x.slow1h), old ? '' : 'told to wait')}
         ${row('Version', x.version || none, x.build ? x.build.slice(0, 8) : '')}</div></div>
-    <div class="card lit"><div class="card-h"><h2>${icon('eye')} Who sees the button</h2><div class="r"><span class="st-pill ${MODE[d.policy.web_terminal][1]}">${MODE[d.policy.web_terminal][0]}</span></div></div>
-      <p class="mini" style="margin:0 0 16px">Now: ${MODE[d.policy.web_terminal][2]}${d.policy.web_terminal === 'testers' ? ` (${num(d.policy.testers)} listed)` : ''}.</p>
+    <div class="card lit"><div class="card-h"><h2>${icon('eye')} Who sees the button</h2><div class="r"><span class="st-pill ${sees(d.policy)[1]}">${sees(d.policy)[0]}</span></div></div>
+      <p class="mini" style="margin:0 0 16px">Now: ${sees(d.policy)[2]}.</p>
       <div class="kvs">${row('Used the browser this week', num(t.web_week), 'customers')}${row('Used Windows this week', num(t.pc_week), 'customers')}
         ${row('Browsers signed in', num(t.browsers))}${row('PCs signed in', num(t.pcs))}</div>
-      <div class="qa mt20"><a class="btn btn-sm" href="#/access">${icon('shield')}Change who sees it</a>${d.url ? html`<a class="btn btn-sm btn-quiet" href="${d.url}" target="_blank" rel="noopener">${icon('ext')}Open web terminal</a>` : ''}</div></div>
+      <div class="qa mt20"><a class="btn btn-sm" href="#/access">${icon('shield')}Switch it on or off</a>${d.url ? html`<a class="btn btn-sm btn-quiet" href="${d.url}" target="_blank" rel="noopener">${icon('ext')}Open web terminal</a>` : ''}</div></div>
   </div>`;
 }
 

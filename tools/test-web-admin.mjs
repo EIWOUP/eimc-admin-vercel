@@ -1,4 +1,4 @@
-// Test of the web terminal switch and its testers (DB 21_web_terminal.sql; Releases & access).
+// Test of the web terminal switch (DB 21_web_terminal.sql; Releases & access).
 //
 //   DATABASE_URL=postgres://postgres:PASSWORD@localhost:5432/eimc_web_test node tools/test-web-admin.mjs
 //
@@ -69,27 +69,12 @@ async function main() {
   ok(r.status === 200 && cookie, 'admin signs in');
   const mode = async () => (await sql(`SELECT web_terminal AS m FROM eimc.app_policy`))[0].m;
   r = await get('access');
-  ok(r.status === 200 && r.json.policy.web_terminal === 'off' && Array.isArray(r.json.webTesters), 'the page starts with Off');
-  for (const v of ['testers', 'everyone', 'off']) { r = await doA('webTerminalSet', v); ok(r.status === 200 && await mode() === v, `switch to ${v}`); }
-  r = await doA('webTerminalSet', 'maybe');
-  ok(r.status === 400 && await mode() === 'off', 'any other word is refused');
-  r = await doA('webTesterAdd', String(made[0].client_id).toLowerCase());
-  ok(r.status === 200 && r.json.name === 'QA Web 1', 'add a tester by client ID, in any case');
-  r = await doA('webTesterAdd', mail(2).toUpperCase());
-  ok(r.status === 200, 'add a tester by email, in any case');
-  r = await doA('webTesterAdd', mail(2));
-  ok(r.status === 400 && /already a tester/.test(r.json.error), 'twice is refused with a clear message');
-  r = await doA('webTesterAdd', 'nobody@gmail.com');
-  ok(r.status === 400 && /No customer/.test(r.json.error), 'an unknown customer is refused');
-  r = await doA('webTesterAdd', '');
-  ok(r.status === 400, 'an empty box is refused');
-  r = await get('access');
-  ok(made.every(u => r.json.webTesters.some(t => String(t.user_id) === String(u.id) && t.access_until === null)), 'both are listed, marked as without a running plan');
-  r = await doA('webTesterRemove', String(made[0].id));
-  r = await get('access');
-  ok(!r.json.webTesters.some(t => String(t.user_id) === String(made[0].id)), 'remove a tester');
+  ok(r.status === 200 && r.json.policy.web_terminal === 'off' && !('webTesters' in r.json), 'the page starts with Off');
+  for (const v of ['everyone', 'off']) { r = await doA('webTerminalSet', v); ok(r.status === 200 && await mode() === v, `switch to ${v}`); }
+  for (const v of ['maybe', 'testers']) { r = await doA('webTerminalSet', v); ok(r.status === 400 && await mode() === 'off', `"${v}" is refused`); }
+  for (const a of ['webTesterAdd', 'webTesterRemove']) { r = await doA(a, String(made[0].id)); ok(r.status >= 400 && r.status < 500, `${a} is gone`); }
   const seen = await sql(`SELECT action FROM eimc.audit_log WHERE action LIKE 'admin.web_%' ORDER BY id DESC LIMIT 10`);
-  ok(['admin.web_terminal.set', 'admin.web_tester.added', 'admin.web_tester.removed'].every(a => seen.some(s => s.action === a)), 'every change is in the audit trail');
+  ok(['admin.web_terminal.set'].every(a => seen.some(s => s.action === a)), 'every change is in the audit trail');
 
   // ---- browsers and Windows apart (DB 22)
   const dev = (u, os, v, seen = '0 min') => sql(`INSERT INTO eimc.devices (user_id, device_hash, label, os, app_version, last_seen) VALUES ($1, $2, $3, $3, $4, now() - $5::interval) RETURNING id`,

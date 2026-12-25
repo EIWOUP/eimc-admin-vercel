@@ -378,11 +378,7 @@ async function search(term) {
 
 /* ════════════════════════════════════════════════ terminal: releases, cutoff, status, notices (DB 08) */
 async function access() {
-  const [webTesters, policy, service, releases, notices, versions, events, totals, plans] = await Promise.all([
-    // DB 21; the plan's end tells whether a tester really gets in
-    many(`SELECT t.user_id, t.added_at, u.full_name, u.client_id, eimc.access_until(s) AS access_until
-            FROM web_testers t JOIN users u ON u.id = t.user_id LEFT JOIN subscriptions s ON s.user_id = u.id AND s.is_current
-           ORDER BY t.added_at DESC`),
+  const [policy, service, releases, notices, versions, events, totals, plans] = await Promise.all([
     one(`SELECT * FROM app_policy`),
     one(`SELECT * FROM service_status`),
     many(`SELECT * FROM app_releases ORDER BY eimc.version_key(version) DESC, released_at DESC`),
@@ -406,7 +402,7 @@ async function access() {
                 (SELECT count(*) FROM licence_events WHERE event IN ('activate','refresh') AND at > now() - interval '24 hours')::int AS checks_24h`),
     many(`SELECT code, name FROM plans ORDER BY sort_order`),
   ]);
-  return { webTesters, policy, service, releases, notices, versions, events, totals, plans, email: await emailStats() };
+  return { policy, service, releases, notices, versions, events, totals, plans, email: await emailStats() };
 }
 
 /* email codes at a glance (DB 18): for Access and the Overview */
@@ -446,7 +442,7 @@ async function web() {
   const [answers, status, policy, totals, kinds, days, recent] = await Promise.all([
     webAnswers(),
     one(`SELECT at, extract(epoch FROM now() - at)::int AS age, data FROM web_status`),
-    one(`SELECT web_terminal, (SELECT count(*) FROM web_testers)::int AS testers FROM app_policy`),
+    one(`SELECT web_terminal FROM app_policy`),
     one(`SELECT count(*) FILTER (WHERE k = 'web')::int AS browsers, count(DISTINCT user_id) FILTER (WHERE k = 'web')::int AS web_users,
                 count(*) FILTER (WHERE k = 'windows')::int AS pcs, count(DISTINCT user_id) FILTER (WHERE k = 'windows')::int AS pc_users,
                 count(DISTINCT user_id) FILTER (WHERE k = 'web' AND last_seen > now() - interval '7 days')::int AS web_week,
